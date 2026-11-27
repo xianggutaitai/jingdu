@@ -1,0 +1,42 @@
+#shareCard{--sc-ink:#262b28;--sc-muted:#7b8079;--sc-line:#e0e3db;color:var(--sc-ink);background:#f7f8f4;border:1px solid #ffffff80;border-radius:20px;padding:0;width:min(1080px,calc(100vw - 40px));max-width:none;max-height:calc(100dvh - 40px);box-shadow:0 28px 100px #0004;overflow:auto;font:14px/1.6 var(--sans)}
+#shareCard::backdrop{background:#141d25aa;backdrop-filter:blur(10px)}
+.sc-head{display:flex;justify-content:space-between;align-items:center;padding:23px 32px;border-bottom:1px solid var(--sc-line)}
+.sc-eyebrow{font-size:11px;color:var(--sc-muted);letter-spacing:.16em}
+.sc-head h2{font-family:"Songti SC","SimSun",serif;font-size:25px;font-weight:500;letter-spacing:.12em;margin:3px 0 0}
+.sc-layout{display:grid;grid-template-columns:minmax(0,1fr) 330px}
+.sc-stage{padding:32px;background:#e9ece5;max-height:62dvh;overflow:auto;text-align:center;overscroll-behavior:contain}
+#scPreview{display:block;width:auto;max-width:100%;height:auto;max-height:calc(62dvh - 90px);margin:0 auto;box-shadow:0 12px 28px #24302120}
+#scPreview.sc-long{width:100%;max-width:450px;max-height:none}
+#scDimensions{font-size:11px;letter-spacing:.08em;color:#687066;margin:19px 0 0}
+.sc-controls{padding:25px 28px;overflow:auto;max-height:62dvh;display:flex;flex-direction:column;gap:9px}
+.sc-controls fieldset{border:0;margin:0 0 8px;padding:0;min-width:0}
+.sc-controls legend{margin-bottom:10px}
+.sc-themes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.sc-themes button{border:1px solid var(--sc-line);padding:8px 10px;border-radius:8px;display:flex;align-items:center;gap:7px;flex:1;white-space:nowrap;font-size:12px}
+.sc-themes button[aria-pressed="true"]{border-color:#485c4e;background:#e9eee7;box-shadow:0 0 0 1px #485c4e}
+.sc-themes i{width:13px;height:13px;border-radius:50%;background:#f6f0e4;border:1px solid #0002}
+.sc-themes [data-sc-theme="ink"] i{background:#23282b}
+.sc-themes .sc-theme-special{grid-column:1/-1;text-align:left;gap:12px;padding:9px 12px;min-height:56px}
+.sc-theme-special span{font-size:13px;line-height:1.5}.sc-theme-special small{display:block;font-size:10px;color:#7b8079;letter-spacing:.06em}
+.sc-themes .sc-theme-special i{display:grid;place-items:center;font-style:normal;flex-shrink:0;width:32px;height:36px;border-radius:2px;font-size:21px}
+.sc-themes [data-sc-theme="persona"] i{background:linear-gradient(145deg,#e72431 45%,#161616 46%);color:#fff;transform:skew(-7deg)}
+.sc-themes [data-sc-theme="oldmoney"] i{background:#e79312;color:#191919;border:1px solid #c28116;font-size:22px}
+.sc-themes [data-sc-theme="zen"] i{background:#eeeadd;color:#343b32;border-color:#dad6c6;font-family:serif;font-size:29px}
+.sc-themes [data-sc-theme="taleb"] i{background:#20292c;color:#c7a56d;border-color:#9b7036;font-family:serif;font-size:29px}
+.sc-pair{display:flex;gap:12px;margin-bottom:6px}.sc-pair label{flex:1;min-width:0}.sc-pair select{margin-top:7px}
+.sc-muted{color:var(--sc-muted);font-size:11px;margin-left:5px}
+#shareCard .inp,#shareCard textarea{background:#fff;color:#262b28;border:1px solid var(--sc-line);border-radius:7px;font-size:14px;width:100%;padding:9px 10px}
+#shareCard textarea{resize:vertical;min-height:68px;line-height:1.8}
+#shareCard :focus-visible{outline:2px solid #758c78;outline-offset:3px}
+.sc-check{display:flex;align-items:center;gap:7px;margin-top:7px}.sc-check input{accent-color:#435f4c}
+.sc-help{color:var(--sc-muted);font-size:11px;margin:3px 0 0;line-height:1.9}
+.sc-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 28px;border-top:1px solid var(--sc-line);background:#f7f8f4}
+.sc-foot>div{display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0}
+#shareCard .btn{background:#344d3e;color:#fff;font-size:13px;border-radius:7px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;min-height:39px}
+#shareCard .btn.ghost{background:transparent;color:#48524b;border:1px solid #d4d9d1}
+#scStatus{color:#747b71;font-size:12px}#scDownload[aria-disabled="true"]{opacity:.4;pointer-events:none}#shareCard button:disabled{opacity:.4;cursor:default}
+html:has(#shareCard[open]){overflow:hidden}
+@media(max-width:700px){
+ #shareCard{width:100%;max-height:100dvh;height:100dvh;border:0;border-radius:0;margin:0}
+ .sc-head{padding:16px 20px}.sc-layout{display:flex;flex-direction:column}.sc-stage{max-height:65dvh;padding:24px 40px}#scPreview{max-height:none;width:100%}.sc-controls{max-height:none;padding:22px}.sc-foot{position:sticky;bottom:0;padding:12px 16px;flex-wrap:wrap;gap:6px}.sc-foot>div{width:100%}.sc-foot .btn{flex:1;min-height:44px}.sc-controls input,.sc-controls textarea,#shareCard .inp{font-size:16px}
+}

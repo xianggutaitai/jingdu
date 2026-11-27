@@ -1,0 +1,1942 @@
+/* ══════════════ 静读 · 云盘同步与手机离线引擎 (cloud.js) ══════════════
+ * 双模合一：
+ * - 电脑本地模式（连 server.py）：提供「☁ 云同步」配置面板、OAuth 一键连接、实时上传进度、
+ *   手机静态站点包导出、配对码复制，以及切回窗口时的跨设备进度续读提醒。
+ * - 手机独立 PWA 模式（JINGDU_CLOUD_ONLY）：完全脱离电脑运行，由 IndexedDB 承载本地书库、
+ *   章节、图片、全文搜索与离线笔记队列，通过 Google Drive REST API v3 双向无冲突同步。
+ */
+'use strict';
+
+const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
+  document.querySelector('meta[name="jingdu-cloud-only"]')?.content === '1';
+
+(() => {
+  const DB_NAME = 'jingdu-cloud-v1';
+  const DB_VERSION = 1;
+  const AUTH_LS_KEY = 'jingdu.cloud.auth.v1';
+  const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+  const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
+  const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+
+  // 与 server.py 完全一致的繁简特殊词修正表（保持逐字等长、绝不错位划线偏移）
+  const GAN_KEEP = ['乾隆', '乾坤', '乾嘉', '乾德', '乾元', '乾陵'];
+  const SIMP_FIX = [
+    ['着作', '著作'], ['着名', '著名'], ['显着', '显著'], ['名着', '名著'],
+    ['专着', '专著'], ['编着', '编著'], ['论着', '论著'], ['原着', '原著'],
+    ['巨着', '巨著'], ['钜着', '巨著'], ['土着', '土著'], ['着述', '著述'],
+    ['着录', '著录'], ['着者', '著者'], ['着有', '著有'], ['遗着', '遗著'],
+    ['着书', '著书'], ['着称', '著称'], ['昭着', '昭著'], ['卓着', '卓著']
+  ];
+
+  const rawFetch = window.fetch.bind(window);
+  let t2sCharMap = null;
+  let t2sRawPayload = null;
+
+  function normSec(v) {
+    const n = Number(v || 0);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n > 1e11 ? n / 1000 : n;
+  }
+
+  function normMs(v) {
+    const n = Number(v || 0);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n < 1e11 ? Math.round(n * 1000) : Math.round(n);
+  }
+
+  function fmtTime(secOrMs) {
+    const ms = normMs(secOrMs);
+    if (!ms) return '尚未同步';
+    const d = new Date(ms);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function fmtMB(bytes) {
+    return (Number(bytes || 0) / 1048576).toFixed(1) + ' MB';
+  }
+
+  async function ensureT2SLoaded() {
+    if (t2sCharMap) return t2sCharMap;
+    try {
+      const r = await rawFetch('./web/t2s-map.json');
+      if (r.ok) {
+        const d = await r.json();
+        t2sRawPayload = d;
+        if (d && d.t && d.s && d.t.length === d.s.length) {
+          const m = new Map();
+          for (let i = 0; i < d.t.length; i++) m.set(d.t[i], d.s[i]);
+          t2sCharMap = m;
+        }
+      }
+    } catch { }
+    if (!t2sCharMap) t2sCharMap = new Map();
+    return t2sCharMap;
+  }
+
+  function cloudToSimp(str) {
+    if (!str || !t2sCharMap || !t2sCharMap.size) return str || '';
+    let s = String(str);
+    const hasGan = s.includes('乾');
+    if (hasGan) {
+      for (const w of GAN_KEEP) s = s.split(w).join('\x00' + w.slice(1));
+    }
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      out += t2sCharMap.get(ch) || ch;
+    }
+    if (hasGan) {
+      for (const w of GAN_KEEP) out = out.split('\x00' + w.slice(1)).join(w);
+    }
+    if (out.includes('着')) {
+      for (const [a, b] of SIMP_FIX) out = out.split(a).join(b);
+    }
+    return out.length === str.length ? out : str;
+  }
+
+  function cloudSimpHtml(htmlStr) {
+    if (!htmlStr) return '';
+    return String(htmlStr).split(/(<[^>]*>)/g)
+      .map(part => part.startsWith('<') ? part : cloudToSimp(part))
+      .join('');
+  }
+
+  /* ══════════════════════ IndexedDB 存储层（含内存兜底，兼容无痕浏览与冷启动） ══════════════════════ */
+  let dbInst = null;
+  const memFallback = {
+    kv: new Map(), covers: new Map(), books: new Map(),
+    chapters: new Map(), assets: new Map(), texts: new Map(), notes: new Map()
+  };
+  let useMemFallback = false;
+
+  function openCloudDB() {
+    if (useMemFallback) return Promise.resolve(null);
+    if (dbInst) return dbInst;
+    if (typeof indexedDB === 'undefined') {
+      useMemFallback = true;
+      return Promise.resolve(null);
+    }
+    dbInst = new Promise(resolve => {
+      let settled = false;
+      const fallbackTimer = setTimeout(() => {
+        if (!settled) { settled = true; useMemFallback = true; dbInst = null; resolve(null); }
+      }, 2500);
+      try {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          for (const name of ['kv', 'covers', 'books', 'chapters', 'assets', 'texts', 'notes']) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
+        };
+        req.onsuccess = () => {
+          clearTimeout(fallbackTimer);
+          if (!settled) { settled = true; resolve(req.result); }
+        };
+        req.onerror = () => {
+          clearTimeout(fallbackTimer);
+          if (!settled) { settled = true; useMemFallback = true; dbInst = null; resolve(null); }
+        };
+        req.onblocked = () => {
+          clearTimeout(fallbackTimer);
+          if (!settled) { settled = true; useMemFallback = true; dbInst = null; resolve(null); }
+        };
+      } catch {
+        clearTimeout(fallbackTimer);
+        settled = true; useMemFallback = true; dbInst = null; resolve(null);
+      }
+    });
+    return dbInst;
+  }
+
+  async function idbGet(store, key) {
+    const db = await openCloudDB();
+    if (!db) return memFallback[store]?.get(key);
+    return new Promise((res, rej) => {
+      const req = db.transaction(store, 'readonly').objectStore(store).get(key);
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+  }
+
+  async function idbSet(store, key, val) {
+    memFallback[store]?.set(key, val);
+    const db = await openCloudDB();
+    if (!db) return;
+    return new Promise((res, rej) => {
+      const tx = db.transaction(store, 'readwrite');
+      tx.objectStore(store).put(val, key);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  async function idbGetAllKeys(store) {
+    const db = await openCloudDB();
+    if (!db) return [...(memFallback[store]?.keys() || [])];
+    return new Promise((res, rej) => {
+      const req = db.transaction(store, 'readonly').objectStore(store).getAllKeys();
+      req.onsuccess = () => res(req.result || []);
+      req.onerror = () => rej(req.error);
+    });
+  }
+
+  async function idbClearBooksOnly() {
+    for (const s of ['books', 'chapters', 'assets', 'texts']) memFallback[s]?.clear();
+    const db = await openCloudDB();
+    if (!db) return;
+    return new Promise((res, rej) => {
+      const tx = db.transaction(['books', 'chapters', 'assets', 'texts'], 'readwrite');
+      for (const s of ['books', 'chapters', 'assets', 'texts']) tx.objectStore(s).clear();
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  /* ══════════════════════ JDBK v1 二进制解包器 ══════════════════════ */
+  async function gunzipBytes(u8) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('当前系统浏览器版本过低，不支持原生 Gzip 解压（需 iOS 16.4+）');
+    }
+    const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  function parseJdbkBuffer(arrayBuffer) {
+    if (arrayBuffer.byteLength < 12) throw new Error('离线包数据不完整');
+    const magic = new Uint8Array(arrayBuffer, 0, 8);
+    const expect = [0x4a, 0x44, 0x42, 0x4b, 0x01, 0x00, 0x00, 0x00];
+    for (let i = 0; i < 8; i++) {
+      if (magic[i] !== expect[i]) throw new Error('离线包格式标识不匹配');
+    }
+    const hlen = new DataView(arrayBuffer, 8, 4).getUint32(0, true);
+    if (12 + hlen > arrayBuffer.byteLength) throw new Error('离线包头部损坏');
+    const manifestJson = new TextDecoder('utf-8').decode(new Uint8Array(arrayBuffer, 12, hlen));
+    const manifest = JSON.parse(manifestJson);
+    return { manifest, dataStart: 12 + hlen, buffer: arrayBuffer };
+  }
+
+  function computeU16Cum(text, cpCum) {
+    if (!text || !Array.isArray(cpCum) || !cpCum.length) return [0];
+    const out = new Array(cpCum.length).fill(0);
+    let targetIdx = 0;
+    while (targetIdx < cpCum.length && cpCum[targetIdx] <= 0) {
+      out[targetIdx] = 0;
+      targetIdx++;
+    }
+    if (targetIdx >= cpCum.length) return out;
+    let cpCount = 0;
+    let u16Pos = 0;
+    for (const ch of text) {
+      cpCount++;
+      u16Pos += ch.length;
+      while (targetIdx < cpCum.length && cpCum[targetIdx] <= cpCount) {
+        out[targetIdx] = u16Pos;
+        targetIdx++;
+      }
+      if (targetIdx >= cpCum.length) break;
+    }
+    while (targetIdx < cpCum.length) {
+      out[targetIdx] = text.length;
+      targetIdx++;
+    }
+    return out;
+  }
+
+  async function unpackCoversBundle(arrayBuffer, coversHash) {
+    const { manifest, dataStart, buffer } = parseJdbkBuffer(arrayBuffer);
+    const db = await openCloudDB();
+    await new Promise((res, rej) => {
+      const tx = db.transaction(['covers', 'kv'], 'readwrite');
+      const store = tx.objectStore('covers');
+      for (const f of (manifest.files || [])) {
+        if (!f.path.startsWith('cover/')) continue;
+        const bid = f.path.slice(6);
+        const slice = buffer.slice(dataStart + f.offset, dataStart + f.offset + f.length);
+        const mime = f.mime || 'image/webp';
+        store.put({ blob: new Blob([slice], { type: mime }), mime }, bid);
+      }
+      tx.objectStore('kv').put(coversHash || manifest.hash || '', 'coversHash');
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  async function unpackBookBundle(bid, arrayBuffer, bundleHash) {
+    const { manifest, dataStart, buffer } = parseJdbkBuffer(arrayBuffer);
+    const chapters = [];
+    const assets = [];
+    let fullText = '';
+    let coverRec = null;
+
+    for (const f of (manifest.files || [])) {
+      const rawSlice = new Uint8Array(buffer, dataStart + f.offset, f.length);
+      if (f.path.startsWith('chapter/')) {
+        const chIdx = Number(f.path.slice(8));
+        const bytes = f.gzip ? await gunzipBytes(rawSlice) : rawSlice;
+        // 改为相对路径 ./api/book/... 以便部署在 GitHub Pages 子目录时 Service Worker 也能拦截
+        const htmlStr = new TextDecoder('utf-8').decode(bytes)
+          .replace(/(src=["'])\/api\/book\//g, '$1./api/book/');
+        chapters.push([`${bid}:${chIdx}`, { html: htmlStr, rev: manifest.contentRevision || 0 }]);
+      } else if (f.path === 'all.txt') {
+        const bytes = f.gzip ? await gunzipBytes(rawSlice) : rawSlice;
+        fullText = new TextDecoder('utf-8').decode(bytes);
+      } else {
+        const copied = buffer.slice(dataStart + f.offset, dataStart + f.offset + f.length);
+        const mime = f.mime || 'application/octet-stream';
+        const rec = { blob: new Blob([copied], { type: mime }), mime };
+        assets.push([`${bid}/${f.path}`, rec]);
+        if (f.path === 'cover') coverRec = rec;
+      }
+    }
+
+    const u16cum = computeU16Cum(fullText, manifest.book?.cum || [0]);
+    const db = await openCloudDB();
+    await new Promise((res, rej) => {
+      const tx = db.transaction(['books', 'chapters', 'assets', 'texts', 'covers'], 'readwrite');
+      tx.objectStore('books').put({
+        ...manifest.book,
+        bundleHash: bundleHash || '',
+        bundleSize: arrayBuffer.byteLength,
+        cachedAt: Date.now()
+      }, bid);
+      const chStore = tx.objectStore('chapters');
+      for (const [k, v] of chapters) chStore.put(v, k);
+      const asStore = tx.objectStore('assets');
+      for (const [k, v] of assets) asStore.put(v, k);
+      tx.objectStore('texts').put({
+        text: fullText,
+        u16cum,
+        rev: manifest.contentRevision || 0
+      }, bid);
+      if (coverRec) tx.objectStore('covers').put(coverRec, bid);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  /* ══════════════════════ 笔记合并与 Markdown 导出（与 server.py 同口径） ══════════════════════ */
+  function mergeNoteObjects(cur, incoming) {
+    const items = new Map();
+    const tombs = new Map();
+    for (const src of [cur || {}, incoming || {}]) {
+      for (const rawIt of (src.items || [])) {
+        if (!rawIt || !rawIt.id) continue;
+        const it = { ...rawIt, mt: rawIt.mt ?? rawIt.ts ?? 0 };
+        const old = items.get(it.id);
+        if (!old || it.mt >= (old.mt || 0)) items.set(it.id, it);
+      }
+      for (const t of (src.deleted || [])) {
+        if (!t || !t.id) continue;
+        const old = tombs.get(t.id);
+        if (!old || (t.mt || 0) > (old.mt || 0)) tombs.set(t.id, t);
+      }
+    }
+    const out = [];
+    for (const it of items.values()) {
+      const t = tombs.get(it.id);
+      if (t && (t.mt || 0) >= (it.mt || 0)) continue;
+      out.push(it);
+    }
+    out.sort((a, b) => (a.ch || 0) - (b.ch || 0) || (a.start || 0) - (b.start || 0));
+    const cut = Date.now() - 90 * 86400 * 1000;
+    const keep = [...tombs.values()].filter(t => (t.mt || 0) > cut);
+    return { items: out, deleted: keep };
+  }
+
+  async function sha256Hex24(str) {
+    const buf = new TextEncoder().encode(str);
+    const digest = await crypto.subtle.digest('SHA-256', buf);
+    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 24);
+  }
+
+  async function computeNotesHash(notesObj) {
+    const norm = v => {
+      if (Array.isArray(v)) return v.map(norm);
+      if (v && typeof v === 'object') {
+        const o = {};
+        for (const k of Object.keys(v).sort()) o[k] = norm(v[k]);
+        return o;
+      }
+      return v;
+    };
+    const items = [...(notesObj.items || [])].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+    const deleted = [...(notesObj.deleted || [])].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+    return sha256Hex24(JSON.stringify(norm({ items, deleted })));
+  }
+
+  function formatBookNotesMarkdown(b, items, level = 1) {
+    const h = '#'.repeat(level);
+    const lines = [];
+    const titles = new Map((b?.spine || []).map((s, idx) => [s.i ?? idx, s.title || '']));
+    const cum = b?.wcum || b?.cum || [];
+    const total = b?.wtotal || b?.chars || 1;
+    let cur = null;
+    for (const it of items) {
+      const ch = it.ch || 0;
+      if (ch !== cur) {
+        cur = ch;
+        lines.push('', `${h}# ${titles.get(ch) || `第 ${ch + 1} 节`}`, '');
+      }
+      let pct = 0;
+      if (cum.length && ch < cum.length && total) {
+        pct = Math.round(((cum[ch] || 0) + (it.start || 0)) / total * 100);
+      }
+      const quote = String(it.text || '').trim().replace(/\s*\n\s*/g, ' ');
+      lines.push(`> ${quote}`);
+      const tags = [];
+      if (it.color && it.color !== 'y') {
+        tags.push({ y: '黄', g: '绿', b: '蓝', r: '红', u: '下划线' }[it.color] || it.color);
+      }
+      if (it.stale) tags.push('原文已变动');
+      let loc = `${pct}%`;
+      if (it.page) loc = `第 ${it.page} 页 · ${loc}`;
+      if (it.note) lines.push('', `**批注：** ${String(it.note).replace(/\n/g, '  \n')}`);
+      lines.push('', `<sub>${loc}${tags.length ? ' · ' + tags.join('/') : ''}</sub>`, '');
+    }
+    return lines;
+  }
+
+  /* ══════════════════════ 手机独立端：Google Drive 直连与状态库 ══════════════════════ */
+  const cloudRuntime = {
+    auth: null,
+    state: null,          // 本地持久化的云端总状态快照
+    cachedBookSet: new Set(),
+    dirtyState: false,
+    dirtyNotes: new Set(),
+    syncedNoteHashes: {},
+    syncing: false,
+    lastSyncAt: 0,
+    lastError: '',
+    phase: '',
+    syncTimer: null,
+    batchAbort: false,
+    batchRunning: false,
+  };
+
+  function parsePairCode(input) {
+    const clean = String(input || '').trim().replace(/\s+/g, '');
+    if (!clean) throw new Error('请粘贴配对码');
+    // 兼容直接粘贴 JSON 或 JDP1.<base64url>
+    if (clean.startsWith('{')) {
+      const j = JSON.parse(clean);
+      if (!j.cid || !j.cs || !j.rt || !j.fid) throw new Error('配对文件内容不完整');
+      return j;
+    }
+    const body = clean.startsWith('JDP1.') ? clean.slice(5) : clean;
+    const b64 = body.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    let decoded = '';
+    try {
+      const bin = atob(pad);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      decoded = new TextDecoder('utf-8').decode(bytes);
+    } catch {
+      throw new Error('配对码格式不正确，请从电脑端「☁ 云同步」重新复制');
+    }
+    const j = JSON.parse(decoded);
+    if (!j.cid || !j.cs || !j.rt || !j.fid) throw new Error('配对码缺少必要字段');
+    return j;
+  }
+
+  async function loadCloudAuth() {
+    if (cloudRuntime.auth) return cloudRuntime.auth;
+    let a = null;
+    try { a = JSON.parse(localStorage.getItem(AUTH_LS_KEY) || 'null'); } catch { }
+    if (!a) a = await idbGet('kv', 'auth').catch(() => null);
+    if (a && a.cid && a.cs && a.rt && a.fid) {
+      cloudRuntime.auth = a;
+    }
+    return cloudRuntime.auth;
+  }
+
+  async function saveCloudAuth(authObj) {
+    cloudRuntime.auth = authObj;
+    try { localStorage.setItem(AUTH_LS_KEY, JSON.stringify(authObj)); } catch { }
+    await idbSet('kv', 'auth', authObj).catch(() => {});
+    try { navigator.storage?.persist?.(); } catch { }
+  }
+
+  async function clearCloudAuth() {
+    cloudRuntime.auth = null;
+    try { localStorage.removeItem(AUTH_LS_KEY); } catch { }
+    await idbSet('kv', 'auth', null).catch(() => {});
+  }
+
+  async function getDriveAccessToken(force = false) {
+    const auth = await loadCloudAuth();
+    if (!auth) throw new Error('尚未连接 Google 云盘');
+    const now = Date.now();
+    if (!force && auth.accessToken && auth.expiresAt && auth.expiresAt - now > 90000) {
+      return auth.accessToken;
+    }
+    const body = new URLSearchParams({
+      client_id: auth.cid,
+      client_secret: auth.cs,
+      refresh_token: auth.rt,
+      grant_type: 'refresh_token'
+    });
+    const resp = await rawFetch(OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString()
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.access_token) {
+      throw new Error(data.error_description || data.error || ('令牌刷新失败 HTTP ' + resp.status));
+    }
+    auth.accessToken = data.access_token;
+    auth.expiresAt = Date.now() + (Number(data.expires_in || 3500) * 1000);
+    if (data.refresh_token) auth.rt = data.refresh_token;
+    await saveCloudAuth(auth);
+    return auth.accessToken;
+  }
+
+  async function driveFetch(url, options = {}, retryAuth = true) {
+    const tok = await getDriveAccessToken(false);
+    const headers = { ...(options.headers || {}), Authorization: 'Bearer ' + tok };
+    const resp = await rawFetch(url, { ...options, headers });
+    if (resp.status === 401 && retryAuth) {
+      const fresh = await getDriveAccessToken(true);
+      return rawFetch(url, { ...options, headers: { ...(options.headers || {}), Authorization: 'Bearer ' + fresh } });
+    }
+    return resp;
+  }
+
+  async function driveListFolder(folderId) {
+    const map = new Map();
+    let pageToken = '';
+    while (true) {
+      const params = new URLSearchParams({
+        q: `'${folderId}' in parents and trashed=false`,
+        spaces: 'drive',
+        fields: 'nextPageToken,files(id,name,size,md5Checksum,modifiedTime)',
+        pageSize: '1000'
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const r = await driveFetch(`${DRIVE_API_BASE}/files?${params}`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d?.error?.message || '读取云盘目录失败');
+      for (const f of (d.files || [])) {
+        const prev = map.get(f.name);
+        if (!prev || (f.modifiedTime || '') >= (prev.modifiedTime || '')) map.set(f.name, f);
+      }
+      if (!d.nextPageToken) break;
+      pageToken = d.nextPageToken;
+    }
+    return map;
+  }
+
+  async function driveDownloadJson(fileId) {
+    const r = await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`);
+    if (!r.ok) throw new Error('读取云盘配置失败 HTTP ' + r.status);
+    return r.json();
+  }
+
+  async function driveDownloadBinary(fileId, expectedBytes, onProgress) {
+    const r = await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`);
+    if (!r.ok) throw new Error('下载离线书包失败 HTTP ' + r.status);
+    const total = Number(r.headers.get('Content-Length') || expectedBytes || 0);
+    if (!r.body || !onProgress) return r.arrayBuffer();
+    const reader = r.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(loaded, total);
+    }
+    const out = new Uint8Array(loaded);
+    let pos = 0;
+    for (const c of chunks) { out.set(c, pos); pos += c.byteLength; }
+    return out.buffer;
+  }
+
+  async function driveUploadJson(folderId, name, obj, existingId) {
+    const boundary = '=======jd_pwa_' + Math.random().toString(36).slice(2);
+    const meta = existingId ? { name } : { name, parents: [folderId] };
+    const body =
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+      JSON.stringify(meta) +
+      `\r\n--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+      JSON.stringify(obj) +
+      `\r\n--${boundary}--\r\n`;
+    const url = existingId
+      ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=multipart&fields=id,name,md5Checksum,modifiedTime`
+      : `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,md5Checksum,modifiedTime`;
+    const r = await driveFetch(url, {
+      method: existingId ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+      body
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d?.error?.message || ('写回云盘失败 HTTP ' + r.status));
+    return d;
+  }
+
+  async function ensureLocalStateLoaded() {
+    if (cloudRuntime.state) return cloudRuntime.state;
+    const saved = await idbGet('kv', 'state').catch(() => null);
+    cloudRuntime.state = saved || {
+      version: 1,
+      books: [],
+      covers: {},
+      progress: {},
+      preferences: {},
+      settings: {},
+      notesIndex: {}
+    };
+    const dirtyMeta = await idbGet('kv', 'dirtyMeta').catch(() => null);
+    if (dirtyMeta) {
+      cloudRuntime.dirtyState = !!dirtyMeta.dirtyState;
+      cloudRuntime.dirtyNotes = new Set(dirtyMeta.dirtyNotes || []);
+      cloudRuntime.syncedNoteHashes = dirtyMeta.syncedNoteHashes || {};
+      cloudRuntime.lastSyncAt = dirtyMeta.lastSyncAt || 0;
+    }
+    const cachedKeys = await idbGetAllKeys('books').catch(() => []);
+    cloudRuntime.cachedBookSet = new Set(cachedKeys.map(String));
+    return cloudRuntime.state;
+  }
+
+  async function persistLocalState() {
+    if (!cloudRuntime.state) return;
+    await idbSet('kv', 'state', cloudRuntime.state);
+    await idbSet('kv', 'dirtyMeta', {
+      dirtyState: cloudRuntime.dirtyState,
+      dirtyNotes: [...cloudRuntime.dirtyNotes],
+      syncedNoteHashes: cloudRuntime.syncedNoteHashes,
+      lastSyncAt: cloudRuntime.lastSyncAt
+    });
+  }
+
+  function scheduleCloudSync(delayMs = 2500) {
+    if (!IS_CLOUD_STANDALONE || !cloudRuntime.auth) return;
+    clearTimeout(cloudRuntime.syncTimer);
+    cloudRuntime.syncTimer = setTimeout(() => {
+      syncStandaloneWithDrive({ silent: true }).catch(() => {});
+    }, delayMs);
+  }
+
+  async function syncStandaloneWithDrive({ silent = false } = {}) {
+    await ensureLocalStateLoaded();
+    const auth = await loadCloudAuth();
+    if (!auth) return { ok: false, reason: '未连接云盘' };
+    if (cloudRuntime.syncing) return { ok: true, busy: true };
+
+    cloudRuntime.syncing = true;
+    cloudRuntime.lastError = '';
+    cloudRuntime.phase = '正在同步云端书架与进度…';
+    updateCloudHeaderBadge();
+
+    try {
+      const filesMap = await driveListFolder(auth.fid);
+      const remoteStateFile = filesMap.get('state.json');
+      const remoteState = remoteStateFile
+        ? (await driveDownloadJson(remoteStateFile.id)) || {}
+        : {};
+
+      const st = cloudRuntime.state;
+      let needPushState = cloudRuntime.dirtyState;
+
+      // 1. 更新书架目录（以电脑端导出的 catalog 为准）
+      if (Array.isArray(remoteState.books)) {
+        st.books = remoteState.books;
+      }
+      if (remoteState.covers) st.covers = remoteState.covers;
+
+      // 2. 合并阅读进度（每本书取最新秒级 ts）
+      const rProg = remoteState.progress || {};
+      const lProg = st.progress || {};
+      const mergedProg = {};
+      for (const bid of new Set([...Object.keys(lProg), ...Object.keys(rProg)])) {
+        const lp = lProg[bid], rp = rProg[bid];
+        if (lp && rp) {
+          const lts = normSec(lp.ts), rts = normSec(rp.ts);
+          if (lts > rts + 0.001) { mergedProg[bid] = { ...lp, ts: lts }; needPushState = true; }
+          else { mergedProg[bid] = { ...rp, ts: rts }; }
+        } else if (lp) {
+          mergedProg[bid] = { ...lp, ts: normSec(lp.ts) };
+          needPushState = true;
+        } else if (rp) {
+          mergedProg[bid] = { ...rp, ts: normSec(rp.ts) };
+        }
+      }
+      st.progress = mergedProg;
+
+      // 3. 合并单书置顶与排版偏好（按 _mt 毫秒时间戳）
+      const rPref = remoteState.preferences || {};
+      const lPref = st.preferences || {};
+      const mergedPref = {};
+      for (const bid of new Set([...Object.keys(lPref), ...Object.keys(rPref)])) {
+        const lp = lPref[bid], rp = rPref[bid];
+        if (lp && rp) {
+          const lmt = normMs(lp._mt || lp.pinnedAt), rmt = normMs(rp._mt || rp.pinnedAt);
+          if (lmt > rmt) { mergedPref[bid] = { ...lp, _mt: lmt }; needPushState = true; }
+          else { mergedPref[bid] = { ...rp, _mt: rmt }; }
+        } else if (lp) {
+          mergedPref[bid] = { ...lp, _mt: normMs(lp._mt || Date.now()) };
+          needPushState = true;
+        } else if (rp) {
+          mergedPref[bid] = { ...rp, _mt: normMs(rp._mt || Date.now()) };
+        }
+      }
+      st.preferences = mergedPref;
+
+      // 4. 合并全局默认排版
+      const lSet = st.settings || {}, rSet = remoteState.settings || {};
+      if (Object.keys(rSet).length || Object.keys(lSet).length) {
+        const lmt = normMs(lSet._mt), rmt = normMs(rSet._mt);
+        if (lmt > rmt) { needPushState = true; }
+        else if (rmt > lmt) {
+          st.settings = { ...rSet };
+          try {
+            const cleanS = { ...rSet };
+            delete cleanS._mt;
+            localStorage.setItem('jingdu.settings', JSON.stringify(cleanS));
+          } catch { }
+        }
+      }
+
+      // 5. 增量同步笔记（仅下载哈希变化的书 + 上传手机端新划线的书）
+      const rNotesIdx = { ...(remoteState.notesIndex || {}) };
+      const noteBidsToCheck = new Set([
+        ...Object.keys(rNotesIdx),
+        ...cloudRuntime.dirtyNotes
+      ]);
+      for (const bid of noteBidsToCheck) {
+        const fname = `note.${bid}.json`;
+        const rFile = filesMap.get(fname);
+        const rIdx = rNotesIdx[bid] || {};
+        const isDirty = cloudRuntime.dirtyNotes.has(bid);
+        const remoteHash = rIdx.hash || rFile?.md5Checksum || '';
+        const remoteChanged = !!(rFile && remoteHash !== cloudRuntime.syncedNoteHashes[bid]);
+
+        if (!isDirty && !remoteChanged) continue;
+
+        let localNotes = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
+        if (rFile && (remoteChanged || isDirty)) {
+          const remoteNotes = await driveDownloadJson(rFile.id).catch(() => ({ items: [], deleted: [] }));
+          localNotes = mergeNoteObjects(localNotes, remoteNotes);
+          await idbSet('notes', bid, localNotes);
+        }
+
+        const mergedHash = await computeNotesHash(localNotes);
+        if (isDirty || (rIdx.hash && rIdx.hash !== mergedHash) || (!rFile && (localNotes.items?.length || localNotes.deleted?.length))) {
+          cloudRuntime.phase = '正在上传新划线与批注…';
+          updateCloudHeaderBadge();
+          const upInfo = await driveUploadJson(auth.fid, fname, {
+            bid,
+            contentRevision: (st.books.find(x => x.id === bid)?.contentRevision) || 0,
+            items: localNotes.items || [],
+            deleted: localNotes.deleted || [],
+            updatedAt: Date.now()
+          }, rFile?.id);
+          const cnt = (localNotes.items || []).filter(i => !i.mark).length;
+          rNotesIdx[bid] = {
+            fileId: upInfo.id,
+            hash: mergedHash,
+            count: cnt,
+            updatedAt: Date.now()
+          };
+          cloudRuntime.syncedNoteHashes[bid] = mergedHash;
+          cloudRuntime.dirtyNotes.delete(bid);
+          needPushState = true;
+        } else {
+          cloudRuntime.syncedNoteHashes[bid] = remoteHash || mergedHash;
+        }
+      }
+      st.notesIndex = rNotesIdx;
+
+      // 6. 若手机端有进度/笔记/偏好变更，写回云端 state.json
+      if (needPushState && (st.books.length || remoteStateFile)) {
+        cloudRuntime.phase = '正在写回阅读进度…';
+        updateCloudHeaderBadge();
+        const nextState = {
+          ...remoteState,
+          version: 1,
+          updatedAt: Date.now(),
+          books: st.books,
+          covers: st.covers,
+          progress: st.progress,
+          preferences: st.preferences,
+          settings: st.settings,
+          notesIndex: st.notesIndex
+        };
+        await driveUploadJson(auth.fid, 'state.json', nextState, remoteStateFile?.id);
+        cloudRuntime.dirtyState = false;
+      }
+
+      cloudRuntime.lastSyncAt = Date.now();
+      cloudRuntime.phase = '已同步';
+      await persistLocalState();
+
+      // 7. 后台静默同步全书架缩略图包 covers.jdbpak（仅当封面哈希变化时下载一次）
+      const localCoversHash = await idbGet('kv', 'coversHash').catch(() => '');
+      const rCov = st.covers || {};
+      const covFile = filesMap.get('covers.jdbpak');
+      const covId = rCov.fileId || covFile?.id;
+      if (covId && rCov.hash && rCov.hash !== localCoversHash) {
+        driveDownloadBinary(covId, rCov.size).then(async buf => {
+          await unpackCoversBundle(buf, rCov.hash);
+          hydrateBrokenBookImages();
+          if (document.documentElement.dataset.view === 'library' && typeof renderLibrary === 'function') {
+            renderLibrary();
+          }
+        }).catch(() => {});
+      }
+
+      // 8. 刷新界面（书架或跨端阅读位置提醒）
+      const activeBook = typeof book !== 'undefined' ? book : null;
+      if (document.documentElement.dataset.view === 'library' && typeof loadLibrary === 'function') {
+        await loadLibrary();
+      } else if (document.documentElement.dataset.view === 'reader' && activeBook) {
+        checkCrossDeviceProgress(st.progress[activeBook.id]);
+        // 同步更新当前打开书籍的划线
+        const latestNotes = await idbGet('notes', activeBook.id).catch(() => null);
+        if (latestNotes && typeof mergePendingNotes === 'function' && typeof adoptNotes === 'function') {
+          const merged = mergePendingNotes(latestNotes, activeBook.id);
+          if (JSON.stringify(merged.items) !== JSON.stringify(notes)) {
+            notes = merged.items;
+            tombstones = merged.deleted;
+            adoptNotes(notes);
+          }
+        }
+      }
+
+      if (!silent && typeof toast === 'function') toast('云端同步完成');
+      return { ok: true };
+    } catch (err) {
+      cloudRuntime.lastError = err.message || String(err);
+      cloudRuntime.phase = '同步失败';
+      if (!silent && typeof toast === 'function') toast('云同步失败：' + cloudRuntime.lastError, 4000);
+      return { ok: false, error: cloudRuntime.lastError };
+    } finally {
+      cloudRuntime.syncing = false;
+      updateCloudHeaderBadge();
+      renderCloudWelcomeBanner();
+    }
+  }
+
+  async function ensureBookDownloadedOnDevice(bid, showModalProgress = true) {
+    await ensureLocalStateLoaded();
+    const meta = (cloudRuntime.state.books || []).find(b => b.id === bid);
+    const cached = await idbGet('books', bid).catch(() => null);
+
+    // 若本地已缓存，且离线或哈希与云端最新版本一致，直接秒开
+    if (cached && (!meta?.bundleHash || cached.bundleHash === meta.bundleHash || !navigator.onLine)) {
+      cloudRuntime.cachedBookSet.add(bid);
+      return cached;
+    }
+    if (!meta || !meta.bundleFileId) {
+      if (cached) return cached;
+      throw new Error('云端尚未同步这本书，请先在电脑端静读完成上传');
+    }
+
+    if (showModalProgress && typeof modal === 'function') {
+      modal('正在缓存整书到手机', `
+        <p style="margin-top:0">首次打开《<b>${esc(meta.title)}</b>》，正在从 Google 云盘整本下载离线包：</p>
+        <div class="cloud-prog-bar"><i id="dlBookBar" style="width:2%"></i></div>
+        <p class="muted" id="dlBookStat" style="font-size:.88em;margin-bottom:0">连接云盘中（总大小 ${fmtMB(meta.bundleSize)}）…</p>
+        <p class="muted" style="font-size:.82em;margin-top:.5em">下载完成后将永久缓存在本机，坐地铁、飞行模式断网也能秒开和划线。</p>
+      `);
+    }
+
+    try {
+      const buf = await driveDownloadBinary(meta.bundleFileId, meta.bundleSize, (loaded, total) => {
+        const bar = document.getElementById('dlBookBar');
+        const stat = document.getElementById('dlBookStat');
+        const tot = total || meta.bundleSize || 1;
+        const pct = Math.min(99, Math.max(3, Math.round(loaded / tot * 100)));
+        if (bar) bar.style.width = pct + '%';
+        if (stat) stat.textContent = `已下载 ${fmtMB(loaded)} / ${fmtMB(tot)}（${pct}%）…`;
+      });
+      const stat = document.getElementById('dlBookStat');
+      if (stat) stat.textContent = '正在解压章节与高清插图到手机闪存…';
+      await unpackBookBundle(bid, buf, meta.bundleHash);
+      cloudRuntime.cachedBookSet.add(bid);
+      if (showModalProgress && typeof closeModal === 'function') closeModal();
+      return await idbGet('books', bid);
+    } catch (err) {
+      if (showModalProgress && typeof closeModal === 'function') closeModal();
+      if (cached) return cached;
+      throw err;
+    }
+  }
+
+  /* ══════════════════════ 手机独立端：全功能本地搜索（繁简互通） ══════════════════════ */
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  async function localSearchSingleBook(bid, query, { simp = false, offset = 0, limit = 60, chapter = null, caseSensitive = false } = {}) {
+    await ensureT2SLoaded();
+    const bookObj = await idbGet('books', bid).catch(() => null);
+    const txtObj = await idbGet('texts', bid).catch(() => null);
+    if (!bookObj || !txtObj || !txtObj.text) return { hits: [], total: 0 };
+
+    const terms = (typeof parseSearchTerms === 'function') ? parseSearchTerms(query) : [query.trim()].filter(Boolean);
+    if (!terms.length) return { hits: [], total: 0 };
+
+    const t0 = txtObj.text;
+    const fold = !!(simp || bookObj.trad);
+    const t = fold ? cloudToSimp(t0) : t0;
+    const disp = simp ? t : t0;
+    const u16cum = txtObj.u16cum || [0];
+    const spine = bookObj.spine || [];
+    const flags = caseSensitive ? 'g' : 'gi';
+    const pats = terms.map(term => new RegExp(escapeRegExp(fold ? cloudToSimp(term) : term), flags));
+
+    const findChap = pos => {
+      let lo = 0, hi = u16cum.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (u16cum[mid] <= pos) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      return Math.max(0, hi);
+    };
+
+    const hits = [];
+    let total = 0;
+    const ctx = 48;
+
+    if (pats.length === 1) {
+      const pat = pats[0];
+      let m;
+      while ((m = pat.exec(t)) !== null) {
+        if (!m[0].length) { pat.lastIndex++; continue; }
+        const ci = findChap(m.index);
+        if (chapter !== null && ci !== chapter) continue;
+        total++;
+        if (total > offset && hits.length < limit) {
+          const base = u16cum[ci] || 0;
+          const sPos = m.index, ePos = m.index + m[0].length;
+          const a = Math.max(0, sPos - ctx), z = Math.min(t.length, ePos + ctx);
+          const cht = spine[ci]?.title || '';
+          hits.push({
+            ch: ci,
+            chTitle: simp ? cloudToSimp(cht) : cht,
+            start: sPos - base,
+            end: ePos - base,
+            pre: disp.slice(a, sPos).replace(/\s+/g, ' '),
+            hit: disp.slice(sPos, ePos),
+            post: disp.slice(ePos, z).replace(/\s+/g, ' ')
+          });
+        }
+      }
+      return { hits, total };
+    }
+
+    // 多词同段搜索
+    let anchorIdx = 0;
+    for (let i = 1; i < terms.length; i++) if (terms[i].length > terms[anchorIdx].length) anchorIdx = i;
+    const anchorPat = pats[anchorIdx];
+    const otherPats = pats.filter((_, i) => i !== anchorIdx);
+    let lastParaKey = '';
+    let m;
+    while ((m = anchorPat.exec(t)) !== null) {
+      if (!m[0].length) { anchorPat.lastIndex++; continue; }
+      const ci = findChap(m.index);
+      if (chapter !== null && ci !== chapter) continue;
+      const base = u16cum[ci] || 0;
+      const chEnd = ci + 1 < u16cum.length ? u16cum[ci + 1] : t.length;
+      const nlPrev = t.lastIndexOf('\n', m.index);
+      const pStart = nlPrev < base ? base : nlPrev + 1;
+      const nlNext = t.indexOf('\n', m.index + m[0].length);
+      const pEnd = (nlNext < 0 || nlNext > chEnd) ? chEnd : nlNext;
+      const w0 = pEnd - pStart <= 500 ? pStart : Math.max(pStart, m.index - 180);
+      const w1 = pEnd - pStart <= 500 ? pEnd : Math.min(pEnd, m.index + 180);
+      const paraKey = `${ci}:${w0}`;
+      if (paraKey === lastParaKey) continue;
+      const seg = t.slice(w0, w1);
+      const matched = [[m.index, m.index + m[0].length]];
+      let ok = true;
+      for (const op of otherPats) {
+        op.lastIndex = 0;
+        const om = op.exec(seg);
+        if (!om) { ok = false; break; }
+        matched.push([w0 + om.index, w0 + om.index + om[0].length]);
+      }
+      if (!ok) continue;
+      lastParaKey = paraKey;
+      total++;
+      if (total <= offset || hits.length >= limit) continue;
+      matched.sort((a, b) => a[0] - b[0]);
+      const [firstS, firstE] = matched[0];
+      const a = Math.max(w0, firstS - 28), z = Math.min(w1, firstE + ctx);
+      const cht = spine[ci]?.title || '';
+      hits.push({
+        ch: ci,
+        chTitle: simp ? cloudToSimp(cht) : cht,
+        start: firstS - base,
+        end: firstE - base,
+        pre: disp.slice(a, firstS).replace(/\s+/g, ' '),
+        hit: disp.slice(firstS, firstE),
+        post: disp.slice(firstE, z).replace(/\s+/g, ' '),
+        terms: [...new Set(matched.map(([s, e]) => disp.slice(s, e)))]
+      });
+    }
+    return { hits, total };
+  }
+
+  /* ══════════════════════ 手机独立端：本地虚拟 `/api/...` 路由器 ══════════════════════ */
+  function jsonResponse(obj, status = 200, extraHeaders = {}) {
+    return new Response(JSON.stringify(obj), {
+      status,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders }
+    });
+  }
+
+  async function buildLibraryList() {
+    await ensureLocalStateLoaded();
+    const st = cloudRuntime.state;
+    const prog = st.progress || {};
+    const prefs = st.preferences || {};
+    const notesIdx = st.notesIndex || {};
+    const out = [];
+    for (const b of (st.books || [])) {
+      const bid = b.id;
+      const pr = prog[bid] || {};
+      const pf = prefs[bid] || {};
+      const localN = await idbGet('notes', bid).catch(() => null);
+      const noteCnt = localN
+        ? (localN.items || []).filter(i => !i.mark).length
+        : (notesIdx[bid]?.count || 0);
+      out.push({
+        id: bid,
+        title: b.title || '',
+        author: b.author || '',
+        cover: b.cover || '',
+        kind: b.kind || 'epub',
+        chars: b.chars || 0,
+        chapters: b.chapters || 0,
+        pages: b.pages || 0,
+        added: normSec(b.added),
+        notes: noteCnt,
+        trad: !!b.trad,
+        srcOk: true,
+        progress: pr.pct || 0,
+        last: normSec(pr.ts),
+        pinned: !!pf.pinned,
+        pinnedAt: normSec(pf.pinnedAt),
+        cached: cloudRuntime.cachedBookSet.has(bid),
+        bundleSize: b.bundleSize || 0
+      });
+    }
+    out.sort((a, b) => (a.pinned === b.pinned ? 0 : (a.pinned ? -1 : 1)) ||
+      (Math.max(b.last || 0, b.added || 0) - Math.max(a.last || 0, a.added || 0)) ||
+      ((b.added || 0) - (a.added || 0)));
+    return out;
+  }
+
+  async function handleStandaloneApi(urlObj, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const path = decodeURIComponent(urlObj.pathname);
+    const apiIdx = path.indexOf('/api/');
+    const rel = path.slice(apiIdx + 5);
+    const parts = rel.split('/').filter(Boolean);
+    const qs = urlObj.searchParams;
+
+    let bodyObj = null;
+    const parseBody = async () => {
+      if (bodyObj !== null) return bodyObj;
+      if (!options.body) return (bodyObj = {});
+      if (typeof options.body === 'string') {
+        try { bodyObj = JSON.parse(options.body); } catch { bodyObj = {}; }
+      } else if (options.body instanceof Blob) {
+        try { bodyObj = JSON.parse(await options.body.text()); } catch { bodyObj = {}; }
+      } else {
+        bodyObj = {};
+      }
+      return bodyObj;
+    };
+
+    if (parts.length === 1 && parts[0] === 'ping') {
+      return jsonResponse({ app: 'jingdu', ok: true, mode: 'cloud-pwa' });
+    }
+
+    if (parts.length === 1 && parts[0] === 't2s-map') {
+      await ensureT2SLoaded();
+      return jsonResponse(t2sRawPayload || { t: '', s: '' });
+    }
+
+    if (parts.length === 1 && parts[0] === 'library') {
+      return jsonResponse({ books: await buildLibraryList() });
+    }
+
+    if (parts.length === 1 && parts[0] === 'settings') {
+      await ensureLocalStateLoaded();
+      if (method === 'GET') {
+        const s = { ...(cloudRuntime.state.settings || {}) };
+        delete s._mt;
+        return jsonResponse(s);
+      }
+      const incoming = await parseBody();
+      cloudRuntime.state.settings = { ...incoming, _mt: Date.now() };
+      cloudRuntime.dirtyState = true;
+      await persistLocalState();
+      scheduleCloudSync(2500);
+      return jsonResponse({ ok: true });
+    }
+
+    if (parts.length === 2 && parts[0] === 'books' && parts[1] === 'pin') {
+      await ensureLocalStateLoaded();
+      const d = await parseBody();
+      const ids = d.ids || [];
+      const want = !!d.pinned;
+      const nowSec = Date.now() / 1000;
+      const nowMs = Date.now();
+      for (const bid of ids) {
+        const cur = cloudRuntime.state.preferences[bid] || {};
+        cur.pinned = want;
+        if (want) cur.pinnedAt = nowSec;
+        else delete cur.pinnedAt;
+        cur._mt = nowMs;
+        cloudRuntime.state.preferences[bid] = cur;
+      }
+      cloudRuntime.dirtyState = true;
+      await persistLocalState();
+      scheduleCloudSync(2000);
+      return jsonResponse({ ok: true, pinned: want, count: ids.length });
+    }
+
+    if (parts[0] === 'notes' && (parts[1] === 'search' || parts.length === 1)) {
+      await ensureT2SLoaded();
+      await ensureLocalStateLoaded();
+      const q = qs.get('q') || '';
+      const cols = new Set((qs.get('colors') || '').split(',').filter(Boolean));
+      const terms = (typeof parseSearchTerms === 'function') ? parseSearchTerms(q) : [];
+      const out = [];
+      for (const b of (cloudRuntime.state.books || [])) {
+        let noteObj = await idbGet('notes', b.id).catch(() => null);
+        // 若云端登记这本书有笔记但本机尚未拉取，在线时即时补拉一次
+        const rIdx = cloudRuntime.state.notesIndex?.[b.id];
+        if (!noteObj && rIdx?.fileId && navigator.onLine && cloudRuntime.auth) {
+          noteObj = await driveDownloadJson(rIdx.fileId).catch(() => null);
+          if (noteObj) await idbSet('notes', b.id, noteObj);
+        }
+        let items = (noteObj?.items || []).filter(i => !i.mark);
+        if (terms.length) {
+          items = items.filter(n => {
+            const hay = cloudToSimp((n.text || '') + ' ' + (n.note || '')).toLowerCase();
+            return terms.every(t => hay.includes(t));
+          });
+        }
+        if (cols.size) items = items.filter(n => cols.has(n.color || 'y'));
+        if (!items.length) continue;
+        const cachedBook = await idbGet('books', b.id).catch(() => null);
+        const titles = new Map((cachedBook?.spine || []).map(s => [s.i, s.title]));
+        items.sort((a, z) => (a.ch || 0) - (z.ch || 0) || (a.start || 0) - (z.start || 0));
+        out.push({
+          id: b.id, title: b.title, author: b.author || '',
+          count: items.length, shown: Math.min(items.length, 200),
+          items: items.slice(0, 200).map(n => ({
+            id: n.id, ch: n.ch || 0, start: n.start || 0, end: n.end || 0,
+            text: n.text || '', note: n.note || '', color: n.color || 'y',
+            page: n.page || '', stale: !!n.stale,
+            chTitle: titles.get(n.ch || 0) || ''
+          }))
+        });
+      }
+      out.sort((a, b) => b.count - a.count);
+      return jsonResponse({ books: out });
+    }
+
+    if (parts[0] === 'notes' && parts[1] === 'export_all') {
+      await ensureLocalStateLoaded();
+      const blocks = [];
+      let total = 0, bookCnt = 0;
+      for (const b of (cloudRuntime.state.books || [])) {
+        const noteObj = await idbGet('notes', b.id).catch(() => null);
+        const items = (noteObj?.items || []).filter(i => !i.mark)
+          .sort((a, z) => (a.ch || 0) - (z.ch || 0) || (a.start || 0) - (z.start || 0));
+        if (!items.length) continue;
+        total += items.length; bookCnt++;
+        const fullB = (await idbGet('books', b.id).catch(() => null)) || b;
+        blocks.push('', '---', '', `# 《${b.title}》${b.author ? '· ' + b.author : ''}`, '', `> 本书 ${items.length} 条`);
+        blocks.push(...formatBookNotesMarkdown(fullB, items, 1));
+      }
+      const md = [`# 全部读书笔记`, '', `> ${bookCnt} 本书 · 共 ${total} 条`, '', ...blocks].join('\n').trimEnd() + '\n';
+      return jsonResponse({ markdown: md, path: 'Google 云盘同步 · 可一键复制全文', count: total, books: bookCnt });
+    }
+
+    if (parts.length === 1 && parts[0] === 'search') {
+      const q = qs.get('q') || '';
+      const offset = Math.max(0, Number(qs.get('offset') || 0));
+      const limit = Math.min(50, Math.max(1, Number(qs.get('limit') || 20)));
+      const caseSensitive = qs.get('case') === '1';
+      await ensureLocalStateLoaded();
+      const out = [];
+      let scanned = 0;
+      for (const b of (cloudRuntime.state.books || [])) {
+        if (!cloudRuntime.cachedBookSet.has(b.id)) continue;
+        scanned++;
+        const res = await localSearchSingleBook(b.id, q, { limit: 8, caseSensitive });
+        if (res.total > 0) {
+          out.push({
+            id: b.id, title: b.title, author: b.author || '',
+            count: res.total, shown: res.hits.length, hits: res.hits
+          });
+        }
+      }
+      out.sort((a, b) => b.count - a.count);
+      return jsonResponse({
+        books: out.slice(offset, offset + limit),
+        bookTotal: out.length,
+        offset, limit, ms: 5,
+        scanned,
+        total: out.reduce((s, x) => s + x.count, 0)
+      });
+    }
+
+    if (parts.length === 1 && parts[0] === 'cache') {
+      return jsonResponse({ pages: 0, inbox: 0, exports: 0, trash: 0, mem: 0, freed: 0, ok: true });
+    }
+
+    if (parts[0] === 'trash') {
+      return jsonResponse({ items: [] });
+    }
+
+    // /api/book/<bid>/...
+    if (parts[0] === 'book' && parts.length >= 2) {
+      const bid = parts[1];
+      const rest = parts.slice(2);
+      await ensureLocalStateLoaded();
+
+      if (method === 'DELETE' && rest.length === 0) {
+        return jsonResponse({ error: '为保护数据安全，删书请在电脑端静读操作（移入回收站后会自动同步）' }, 403);
+      }
+
+      // 打开书快照：自动按需从 Google 云盘下载整本 .jdbpak
+      if (method === 'GET' && rest.length === 0) {
+        await ensureT2SLoaded();
+        const bookData = await ensureBookDownloadedOnDevice(bid, true);
+        let progress = cloudRuntime.state.progress[bid] || {};
+        if (qs.get('rp')) {
+          try {
+            const tp = JSON.parse(qs.get('rp'));
+            if (tp && Number.isInteger(tp.ch)) progress = tp;
+          } catch { }
+        }
+        const sParam = qs.get('s') || '';
+        const actualSimp = sParam === 'auto' ? !!(bookData.trad && progress.simp) : (sParam === '1');
+        const bCopy = JSON.parse(JSON.stringify(bookData));
+        if (actualSimp) {
+          bCopy.title = cloudToSimp(bCopy.title || '');
+          bCopy.author = cloudToSimp(bCopy.author || '');
+          bCopy.spine = (bCopy.spine || []).map(s => ({ ...s, title: cloudToSimp(s.title || '') }));
+          bCopy.toc = (bCopy.toc || []).map(t => ({ ...t, title: cloudToSimp(t.title || '') }));
+        }
+        let notesObj = await idbGet('notes', bid).catch(() => null);
+        const rIdx = cloudRuntime.state.notesIndex?.[bid];
+        if (!notesObj && rIdx?.fileId && navigator.onLine && cloudRuntime.auth) {
+          notesObj = await driveDownloadJson(rIdx.fileId).catch(() => null);
+          if (notesObj) {
+            await idbSet('notes', bid, notesObj);
+            cloudRuntime.syncedNoteHashes[bid] = rIdx.hash || '';
+          }
+        }
+        notesObj = notesObj || { items: [], deleted: [] };
+        notesObj.contentRevision = bCopy.contentRevision || 0;
+        const preferences = cloudRuntime.state.preferences[bid] || {};
+        return jsonResponse({ book: bCopy, progress, notes: notesObj, preferences, simp: actualSimp });
+      }
+
+      if (method === 'GET' && rest[0] === 'chapter' && rest.length === 2) {
+        await ensureT2SLoaded();
+        const ch = Number(rest[1]);
+        let chRec = await idbGet('chapters', `${bid}:${ch}`).catch(() => null);
+        if (!chRec) {
+          await ensureBookDownloadedOnDevice(bid, false);
+          chRec = await idbGet('chapters', `${bid}:${ch}`).catch(() => null);
+        }
+        if (!chRec) return new Response('<p class="muted">（尚未缓存这一节，请联网打开本书自动下载）</p>', { status: 404 });
+        const simp = qs.get('s') === '1';
+        const htmlOut = simp ? cloudSimpHtml(chRec.html) : chRec.html;
+        return new Response(htmlOut, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'X-Jingdu-Revision': String(chRec.rev || 0)
+          }
+        });
+      }
+
+      if (rest[0] === 'notes') {
+        if (method === 'GET') {
+          const n = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
+          return jsonResponse(n);
+        }
+        const incoming = await parseBody();
+        const cur = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
+        const merged = mergeNoteObjects(cur, incoming);
+        await idbSet('notes', bid, merged);
+        cloudRuntime.dirtyNotes.add(bid);
+        await persistLocalState();
+        scheduleCloudSync(1800);
+        return jsonResponse({
+          ok: true,
+          count: merged.items.length,
+          items: merged.items,
+          deleted: merged.deleted,
+          contentRevision: incoming.contentRevision || 0
+        });
+      }
+
+      if (method === 'POST' && rest[0] === 'progress') {
+        const d = await parseBody();
+        const tsSec = normSec(d.ts) || (Date.now() / 1000);
+        const prev = cloudRuntime.state.progress[bid];
+        if (!prev || tsSec >= normSec(prev.ts)) {
+          cloudRuntime.state.progress[bid] = {
+            ch: d.ch || 0,
+            off: d.off || 0,
+            pct: d.pct || 0,
+            simp: !!d.simp,
+            cr: d.cr || 0,
+            ts: tsSec
+          };
+          cloudRuntime.dirtyState = true;
+          await persistLocalState();
+          scheduleCloudSync(8000);
+        }
+        return jsonResponse({ ok: true });
+      }
+
+      if (method === 'POST' && rest[0] === 'preferences') {
+        const d = await parseBody();
+        const cur = cloudRuntime.state.preferences[bid] || {};
+        if ('reading' in d) {
+          if (d.reading === null) delete cur.reading;
+          else cur.reading = d.reading;
+        }
+        if ('pinned' in d) {
+          cur.pinned = !!d.pinned;
+          if (cur.pinned) cur.pinnedAt = Date.now() / 1000;
+          else delete cur.pinnedAt;
+        }
+        cur._mt = Date.now();
+        cloudRuntime.state.preferences[bid] = cur;
+        cloudRuntime.dirtyState = true;
+        await persistLocalState();
+        scheduleCloudSync(2500);
+        return jsonResponse(cur);
+      }
+
+      if (method === 'GET' && rest[0] === 'search') {
+        const q = qs.get('q') || '';
+        const offset = Math.max(0, Number(qs.get('offset') || 0));
+        const limit = Math.min(400, Math.max(1, Number(qs.get('limit') || 60)));
+        const chapter = qs.get('chapter') !== null && qs.get('chapter') !== '' ? Number(qs.get('chapter')) : null;
+        const res = await localSearchSingleBook(bid, q, {
+          simp: qs.get('s') === '1',
+          offset, limit, chapter,
+          caseSensitive: qs.get('case') === '1'
+        });
+        return jsonResponse(res);
+      }
+
+      if (rest[0] === 'export') {
+        const b = (await idbGet('books', bid).catch(() => null)) || (cloudRuntime.state.books || []).find(x => x.id === bid) || { title: bid, spine: [] };
+        const noteObj = (await idbGet('notes', bid).catch(() => null)) || { items: [] };
+        const items = (noteObj.items || []).filter(i => !i.mark)
+          .sort((a, z) => (a.ch || 0) - (z.ch || 0) || (a.start || 0) - (z.start || 0));
+        const md = [
+          `# ${b.title || bid}`,
+          '',
+          `> ${[b.author, `共 ${items.length} 条笔记`].filter(Boolean).join(' · ')}`,
+          ...formatBookNotesMarkdown(b, items, 1)
+        ].join('\n').trimEnd() + '\n';
+        return jsonResponse({ markdown: md, path: '已从手机离线笔记生成（点下方复制全文）' });
+      }
+    }
+
+    return jsonResponse({ error: '此操作需在电脑端静读中执行' }, 400);
+  }
+
+  /* ══════════════════════ 拦截器安装（仅在手机独立 PWA 模式下激活） ══════════════════════ */
+  const blobUrlCache = new Map();
+  async function hydrateImgElement(img) {
+    if (!IS_CLOUD_STANDALONE || !img) return;
+    const rawSrc = img.getAttribute('src') || '';
+    const m = rawSrc.match(/\/api\/book\/([^/?#]+)\/([^?#]+)/);
+    if (!m) return;
+    const bid = decodeURIComponent(m[1]);
+    const tail = m[2].split('/').map(decodeURIComponent).join('/');
+    const cacheKey = `${bid}/${tail}`;
+    if (blobUrlCache.has(cacheKey)) {
+      img.src = blobUrlCache.get(cacheKey);
+      return;
+    }
+    let rec = null;
+    if (tail === 'cover') {
+      rec = (await idbGet('covers', bid).catch(() => null)) ||
+            (await idbGet('assets', `${bid}/cover`).catch(() => null));
+    } else {
+      rec = await idbGet('assets', `${bid}/${tail}`).catch(() => null);
+    }
+    if (rec && rec.blob) {
+      const objUrl = URL.createObjectURL(rec.blob);
+      blobUrlCache.set(cacheKey, objUrl);
+      img.src = objUrl;
+    }
+  }
+
+  function hydrateBrokenBookImages() {
+    if (!IS_CLOUD_STANDALONE) return;
+    document.querySelectorAll('img[src*="/api/book/"]').forEach(img => {
+      if (img.complete && img.naturalWidth === 0) hydrateImgElement(img);
+    });
+  }
+
+  if (IS_CLOUD_STANDALONE) {
+    document.documentElement.dataset.cloudStandalone = '1';
+
+    // 注册离线 Service Worker
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+    // 首次启动 Service Worker 尚未接管前的图片兜底回填
+    document.addEventListener('error', ev => {
+      const t = ev.target;
+      if (t && t.tagName === 'IMG' && (t.getAttribute('src') || '').includes('/api/book/')) {
+        hydrateImgElement(t);
+      }
+    }, true);
+
+    // 拦截所有同源 /api/ 请求到 IndexedDB + Google Drive 引擎
+    window.fetch = async (input, init) => {
+      const urlStr = typeof input === 'string' ? input : (input?.url || String(input));
+      let u;
+      try { u = new URL(urlStr, location.href); } catch { return rawFetch(input, init); }
+      if (u.origin === location.origin && u.pathname.includes('/api/')) {
+        return handleStandaloneApi(u, init);
+      }
+      return rawFetch(input, init);
+    };
+
+    // 页面隐藏时 flushProgress 会调用 navigator.sendBeacon，同样转交给本地路由以立即写入 IndexedDB
+    if (navigator.sendBeacon) {
+      const origBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = (url, data) => {
+        try {
+          const u = new URL(url, location.href);
+          if (u.origin === location.origin && u.pathname.includes('/api/')) {
+            handleStandaloneApi(u, { method: 'POST', body: data }).catch(() => {});
+            return true;
+          }
+        } catch { }
+        return origBeacon(url, data);
+      };
+    }
+  }
+
+  /* ══════════════════════ 双端续读提醒（微信读书式体验） ══════════════════════ */
+  let lastPromptedRemoteTs = 0;
+  function checkCrossDeviceProgress(remoteProg) {
+    const activeBook = typeof book !== 'undefined' ? book : null;
+    if (!remoteProg || !activeBook || document.documentElement.dataset.view !== 'reader') return;
+    const rts = normSec(remoteProg.ts);
+    const localTs = normSec(window.lastUserReadTs || 0);
+    if (!rts || rts <= localTs + 3 || rts <= lastPromptedRemoteTs + 1) return;
+    const cur = typeof currentAnchor === 'function' ? currentAnchor() : null;
+    if (!cur) return;
+    if (remoteProg.ch === cur.ch && Math.abs((remoteProg.off || 0) - (cur.off || 0)) < 360) return;
+
+    lastPromptedRemoteTs = rts;
+    showJumpBanner(remoteProg);
+  }
+
+  function showJumpBanner(remoteProg) {
+    const activeBook = typeof book !== 'undefined' ? book : null;
+    let bar = document.getElementById('cloudJumpBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'cloudJumpBar';
+      bar.className = 'cloud-jump-bar';
+      document.body.appendChild(bar);
+    }
+    const chTitle = activeBook?.spine?.[remoteProg.ch]?.title || `第 ${(remoteProg.ch || 0) + 1} 节`;
+    bar.innerHTML = `
+      <span>另一端已读到 <b>${esc(chTitle.slice(0, 18))}</b>（${remoteProg.pct || 0}%）</span>
+      <button class="btn tiny" id="cjGo">跳过去</button>
+      <button class="btn tiny ghost" id="cjDismiss">忽略</button>
+    `;
+    bar.hidden = false;
+    document.getElementById('cjGo').onclick = async () => {
+      bar.hidden = true;
+      window.lastUserReadTs = normSec(remoteProg.ts);
+      if (typeof pushBack === 'function') pushBack();
+      if (typeof goto === 'function') await goto(remoteProg.ch || 0, remoteProg.off || 0);
+    };
+    document.getElementById('cjDismiss').onclick = () => { bar.hidden = true; };
+  }
+
+  /* ══════════════════════ 界面交互：顶栏状态点、手机欢迎卡、双端控制面板 ══════════════════════ */
+  let pcStatusCache = null;
+
+  function updateCloudHeaderBadge() {
+    const btn = document.getElementById('btnCloud');
+    if (!btn) return;
+    if (IS_CLOUD_STANDALONE) {
+      const hasAuth = !!cloudRuntime.auth;
+      const dotCls = cloudRuntime.syncing ? 'syncing'
+        : cloudRuntime.lastError ? 'err'
+        : hasAuth ? 'ok' : 'off';
+      btn.innerHTML = `<span class="cloud-dot ${dotCls}"></span>${cloudRuntime.syncing ? '同步中' : '云书架'}`;
+    } else if (pcStatusCache) {
+      const dotCls = pcStatusCache.syncing ? 'syncing'
+        : pcStatusCache.lastError ? 'err'
+        : pcStatusCache.connected ? 'ok' : 'off';
+      btn.innerHTML = `<span class="cloud-dot ${dotCls}"></span>${pcStatusCache.syncing ? '同步中' : '云同步'}`;
+    }
+  }
+
+  function renderCloudWelcomeBanner() {
+    if (!IS_CLOUD_STANDALONE) return;
+    let host = document.getElementById('cloudSetupBanner');
+    const lib = document.getElementById('library');
+    if (!lib) return;
+    if (cloudRuntime.auth) {
+      if (host) host.hidden = true;
+      return;
+    }
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'cloudSetupBanner';
+      host.className = 'cloud-setup-card';
+      const filterBar = lib.querySelector('.lib-filter');
+      lib.insertBefore(host, filterBar ? filterBar.nextSibling : lib.firstChild);
+    }
+    host.hidden = false;
+    host.innerHTML = `
+      <h3>连接你的 Google 云盘书库</h3>
+      <p class="muted">
+        1. 若在 iPhone Safari 中打开，建议先点底部「分享 → <b>添加到主屏幕</b>」，再从桌面图标进入全屏模式。<br/>
+        2. 在电脑端静读点顶栏「<b>云同步 → 复制手机配对码</b>」，粘贴到下方即可永久绑定（无需反复登录）：
+      </p>
+      <div class="cloud-pair-row">
+        <input id="bannerPairInput" class="inp" type="password" placeholder="粘贴 JDP1. 开头的手机配对码…" autocomplete="off"/>
+        <button class="btn" id="bannerPairBtn">立即连接</button>
+      </div>
+      <div style="margin-top:.6em">
+        <label class="btn tiny ghost" style="cursor:pointer">
+          或导入配对密钥文件 (.txt)
+          <input id="bannerPairFile" type="file" accept=".txt,.json,text/plain,application/json" hidden/>
+        </label>
+      </div>
+    `;
+    const connectWithStr = async raw => {
+      try {
+        const parsed = parsePairCode(raw);
+        await saveCloudAuth(parsed);
+        toast('正在验证并拉取 Google 云盘书架…', 3500);
+        const r = await syncStandaloneWithDrive({ silent: false });
+        if (!r.ok) throw new Error(r.error || '连接失败');
+        renderCloudWelcomeBanner();
+      } catch (e) {
+        toast(e.message || String(e), 4500);
+      }
+    };
+    document.getElementById('bannerPairBtn').onclick = () => connectWithStr(document.getElementById('bannerPairInput').value);
+    document.getElementById('bannerPairFile').onchange = async e => {
+      const f = e.target.files?.[0];
+      if (f) await connectWithStr(await f.text());
+    };
+  }
+
+  /* ── 手机端云同步与离线管理面板 ── */
+  async function openStandaloneCloudModal() {
+    await ensureLocalStateLoaded();
+    await loadCloudAuth();
+    const auth = cloudRuntime.auth;
+    const totalBooks = (cloudRuntime.state.books || []).length;
+    const cachedCount = (cloudRuntime.state.books || []).filter(b => cloudRuntime.cachedBookSet.has(b.id)).length;
+    const uncachedBooks = (cloudRuntime.state.books || []).filter(b => !cloudRuntime.cachedBookSet.has(b.id));
+    const uncachedBytes = uncachedBooks.reduce((s, b) => s + (b.bundleSize || 0), 0);
+
+    modal('云书架与离线管理', `
+      <div class="cloud-box">
+        <div class="cloud-stat-row">
+          <div>
+            <strong>${auth ? ('已连接 Google 云盘' + (auth.em ? `（${esc(auth.em)}）` : '')) : '尚未连接 Google 云盘'}</strong>
+            <div class="muted" style="font-size:.84em;margin-top:.2em">
+              上次同步：${fmtTime(cloudRuntime.lastSyncAt)}
+              ${cloudRuntime.dirtyNotes.size || cloudRuntime.dirtyState ? ' · <span style="color:var(--accent)">有离线改动待上传</span>' : ''}
+            </div>
+            ${cloudRuntime.lastError ? `<div class="bad" style="font-size:.84em;margin-top:.25em">最近错误：${esc(cloudRuntime.lastError)}</div>` : ''}
+          </div>
+          ${auth ? `<button class="btn tiny" id="mCloudSyncNow" ${cloudRuntime.syncing ? 'disabled' : ''}>${cloudRuntime.syncing ? '同步中…' : '立即同步'}</button>` : ''}
+        </div>
+
+        ${auth ? `
+        <hr class="cloud-hr"/>
+        <h4 class="cloud-sec-title">整书离线缓存（地铁 / 飞行模式无网畅读）</h4>
+        <p class="muted" style="font-size:.86em;margin:.3em 0 .8em">
+          本机已离线缓存 <b>${cachedCount} / ${totalBooks}</b> 本书。点开任意书也会自动整本缓存。
+        </p>
+        <div id="batchCacheBox">
+          ${uncachedBooks.length ? `
+            <button class="btn tiny" id="mCacheAllBtn">一键离线缓存剩余 ${uncachedBooks.length} 本（共 ${fmtMB(uncachedBytes)}）</button>
+          ` : `<span class="muted" style="font-size:.88em">✓ 全部书籍均已离线缓存在手机本机</span>`}
+          ${cachedCount > 0 ? `<button class="btn tiny ghost" id="mClearCachedBooks" style="margin-left:.4em">释放离线书籍空间</button>` : ''}
+        </div>
+        <div id="batchProgArea" hidden style="margin-top:.8em">
+          <div class="cloud-prog-bar"><i id="batchProgBar" style="width:0%"></i></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:.4em">
+            <span class="muted" id="batchProgText" style="font-size:.84em">准备中…</span>
+            <button class="btn tiny ghost" id="batchStopBtn">停止</button>
+          </div>
+        </div>
+        <hr class="cloud-hr"/>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="muted" style="font-size:.84em">更换云盘账号或重新配对</span>
+          <button class="btn tiny ghost" id="mDisconnectCloud">断开连接</button>
+        </div>
+        ` : `
+        <hr class="cloud-hr"/>
+        <p class="muted" style="font-size:.88em">粘贴电脑端静读「云同步」里生成的 <code>JDP1.</code> 配对码：</p>
+        <div class="cloud-pair-row">
+          <input id="mPairInp" class="inp" type="password" placeholder="JDP1.…"/>
+          <button class="btn tiny" id="mPairGo">连接</button>
+        </div>
+        `}
+      </div>
+    `);
+
+    const syncBtn = document.getElementById('mCloudSyncNow');
+    if (syncBtn) syncBtn.onclick = async () => {
+      syncBtn.disabled = true; syncBtn.textContent = '同步中…';
+      await syncStandaloneWithDrive({ silent: false });
+      openStandaloneCloudModal();
+    };
+
+    const cacheAllBtn = document.getElementById('mCacheAllBtn');
+    if (cacheAllBtn) cacheAllBtn.onclick = async () => {
+      cacheAllBtn.disabled = true;
+      const area = document.getElementById('batchProgArea');
+      const bar = document.getElementById('batchProgBar');
+      const txt = document.getElementById('batchProgText');
+      area.hidden = false;
+      cloudRuntime.batchAbort = false;
+      cloudRuntime.batchRunning = true;
+      document.getElementById('batchStopBtn').onclick = () => { cloudRuntime.batchAbort = true; };
+
+      let done = 0;
+      for (const b of uncachedBooks) {
+        if (cloudRuntime.batchAbort) break;
+        done++;
+        if (txt) txt.textContent = `正在缓存 (${done}/${uncachedBooks.length})：《${b.title.slice(0, 16)}》…`;
+        if (bar) bar.style.width = Math.round(((done - 1) / uncachedBooks.length) * 100) + '%';
+        try {
+          await ensureBookDownloadedOnDevice(b.id, false);
+        } catch (e) {
+          toast(`《${b.title}》缓存失败：${e.message}`, 3500);
+          break;
+        }
+      }
+      cloudRuntime.batchRunning = false;
+      if (typeof loadLibrary === 'function') await loadLibrary();
+      if (!cloudRuntime.batchAbort) toast('全部书籍已缓存到手机！');
+      openStandaloneCloudModal();
+    };
+
+    const clrBtn = document.getElementById('mClearCachedBooks');
+    if (clrBtn) clrBtn.onclick = async () => {
+      if (!confirm('释放已下载的书籍正文与插图空间？\n\n你的阅读进度、划线和批注全部保留，下次点开书时可随时从云盘重新下载。')) return;
+      await idbClearBooksOnly();
+      cloudRuntime.cachedBookSet.clear();
+      if (typeof loadLibrary === 'function') await loadLibrary();
+      toast('已释放本地书籍缓存');
+      openStandaloneCloudModal();
+    };
+
+    const discBtn = document.getElementById('mDisconnectCloud');
+    if (discBtn) discBtn.onclick = async () => {
+      if (!confirm('断开当前 Google 云盘连接？（本机未同步的笔记仍保留在手机缓存中）')) return;
+      await clearCloudAuth();
+      closeModal();
+      renderCloudWelcomeBanner();
+      updateCloudHeaderBadge();
+    };
+
+    const pairGo = document.getElementById('mPairGo');
+    if (pairGo) pairGo.onclick = async () => {
+      try {
+        const parsed = parsePairCode(document.getElementById('mPairInp').value);
+        await saveCloudAuth(parsed);
+        closeModal();
+        toast('正在拉取云端书库…');
+        await syncStandaloneWithDrive({ silent: false });
+      } catch (e) { toast(e.message, 4000); }
+    };
+  }
+
+  /* ── 电脑端 PC 云同步配置与配对面板 ── */
+  let pcPollTimer = null;
+  async function fetchPcCloudStatus() {
+    try {
+      const r = await rawFetch('/api/cloud/status', { cache: 'no-store' });
+      if (r.ok) {
+        pcStatusCache = await r.json();
+        updateCloudHeaderBadge();
+      }
+    } catch { }
+    return pcStatusCache;
+  }
+
+  async function openPcCloudModal() {
+    clearInterval(pcPollTimer);
+    const st = await fetchPcCloudStatus();
+    if (!st) return toast('无法读取云同步状态');
+
+    const pct = st.total > 0 ? Math.round((st.done / st.total) * 100) : (st.syncing ? 25 : 100);
+    modal('Google 云盘双端同步（PC ⇄ iPhone）', `
+      <div class="cloud-box">
+        <div class="cloud-stat-row">
+          <div>
+            <strong>${st.connected
+              ? `✓ 已连接 Google 云盘${st.email ? `（${esc(st.email)}）` : ''}`
+              : (st.configured ? '已填入凭证 · 待点击右侧按钮完成授权' : '第一步：导入 Google 云盘个人凭证')}</strong>
+            <div class="muted" style="font-size:.84em;margin-top:.25em" id="pcSyncPhase">
+              ${st.syncing ? esc(st.phase || '正在同步…') : `上次同步：${fmtTime(st.lastSyncAt)} · 云端目录：/${esc(st.folderName)}`}
+            </div>
+            ${st.lastError ? `<div class="bad" style="font-size:.84em;margin-top:.25em" id="pcSyncErr">错误：${esc(st.lastError)}</div>` : '<div id="pcSyncErr"></div>'}
+          </div>
+          <div style="display:flex;gap:.45em;flex-wrap:wrap">
+            ${st.connected ? `<button class="btn tiny" id="pcSyncNowBtn" ${st.syncing ? 'disabled' : ''}>${st.syncing ? '同步中…' : '立即同步'}</button>` : ''}
+            ${st.configured && !st.connected ? `<button class="btn tiny" id="pcAuthBtn">授权连接 Google 云盘</button>` : ''}
+          </div>
+        </div>
+
+        <div id="pcProgWrap" ${st.syncing ? '' : 'hidden'} style="margin-top:.75em">
+          <div class="cloud-prog-bar"><i id="pcProgBar" style="width:${pct}%"></i></div>
+        </div>
+
+        <hr class="cloud-hr"/>
+
+        <details ${st.connected ? '' : 'open'}>
+          <summary class="cloud-summary">1. Google OAuth 凭证配置 ${st.clientIdHint ? `<span class="muted">（已配置 ${esc(st.clientIdHint)}）</span>` : ''}</summary>
+          <div style="margin-top:.7em">
+            <p class="muted" style="font-size:.84em;margin:0 0 .6em;line-height:1.7">
+              在 Google Cloud Console 启用 <b>Google Drive API</b>，OAuth 同意屏幕设为「外部 + 发布应用」，凭据处新建「<b>桌面应用 (Desktop app)</b>」客户端并下载 JSON 文件，直接拖入或选择该 JSON 即可（无需填写任何回调网址）：
+            </p>
+            <div style="margin-bottom:.6em">
+              <label class="btn tiny" style="cursor:pointer">
+                选择 Google 下载的 client_secret.json 文件
+                <input id="pcSecretFile" type="file" accept=".json,application/json" hidden/>
+              </label>
+            </div>
+            <div class="ctl row" style="grid-template-columns:6.5em 1fr;margin-bottom:.4em">
+              <label>Client ID</label>
+              <input id="pcClientId" class="inp" placeholder="xxx.apps.googleusercontent.com"/>
+            </div>
+            <div class="ctl row" style="grid-template-columns:6.5em 1fr;margin-bottom:.5em">
+              <label>Client Secret</label>
+              <input id="pcClientSecret" class="inp" type="password" placeholder="GOCSPX-…"/>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <label style="font-size:.86em;display:flex;align-items:center;gap:.4em">
+                <input type="checkbox" id="pcAutoSync" ${st.autoSync ? 'checked' : ''}/> 导入/划线/翻页后自动同步
+              </label>
+              <div style="display:flex;gap:.4em">
+                ${st.connected ? `<button class="btn tiny ghost" id="pcDisconnectBtn">断开账号</button>` : ''}
+                <button class="btn tiny" id="pcSaveCredBtn">保存并连接 Google 云盘</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <hr class="cloud-hr"/>
+
+        <h4 class="cloud-sec-title">2. 部署与绑定 iPhone 手机端（免开电脑 · 支持离线阅读）</h4>
+        <p class="muted" style="font-size:.85em;margin:.3em 0 .75em;line-height:1.7">
+          ① 下载下方的<b>纯静态阅读器壳（约 120 KB，不含任何私人书籍与密钥）</b>，免费拖入 Cloudflare Pages 或传到 GitHub Pages 拿到一个 <code>https://</code> 网址；<br/>
+          ② 用 iPhone Safari 打开该网址 → 点底部「分享 → <b>添加到主屏幕</b>」；<br/>
+          ③ 从手机桌面打开「静读」，粘贴下方的<b>一键配对码</b>即可永久同步全部书籍、划线与阅读进度！
+        </p>
+        <div style="display:flex;gap:.5em;flex-wrap:wrap">
+          <a class="btn tiny" href="/api/cloud/pwa-zip" download="静读-手机端PWA站点包.zip" style="text-decoration:none">下载手机端 PWA 站点包 (.zip)</a>
+          <button class="btn tiny ${st.connected ? '' : 'ghost'}" id="pcCopyPairBtn" ${st.connected ? '' : 'disabled'}>复制手机一键配对码</button>
+          <button class="btn tiny ghost" id="pcSavePairFileBtn" ${st.connected ? '' : 'disabled'}>另存配对密钥文件 (.txt)</button>
+        </div>
+      </div>
+    `);
+
+    const secretFile = document.getElementById('pcSecretFile');
+    secretFile.onchange = async e => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const j = JSON.parse(await f.text());
+        const src = j.installed || j.web || j;
+        if (!src.client_id || !src.client_secret) throw new Error('该 JSON 文件里没有 client_id / client_secret');
+        document.getElementById('pcClientId').value = src.client_id;
+        document.getElementById('pcClientSecret').value = src.client_secret;
+        toast('已识别 JSON 凭证，正在发起 Google 授权…');
+        await saveAndStartPcOAuth();
+      } catch (err) { toast('读取 JSON 失败：' + err.message, 4000); }
+    };
+
+    async function saveAndStartPcOAuth() {
+      const cid = document.getElementById('pcClientId').value.trim();
+      const cs = document.getElementById('pcClientSecret').value.trim();
+      const autoSync = document.getElementById('pcAutoSync').checked;
+      try {
+        if (cid || cs) {
+          await api('/api/cloud/credentials', {
+            method: 'POST',
+            body: JSON.stringify({ client_id: cid, client_secret: cs, auto_sync: autoSync })
+          });
+        } else {
+          await api('/api/cloud/settings', {
+            method: 'POST',
+            body: JSON.stringify({ auto_sync: autoSync })
+          });
+        }
+        const authRes = await api('/api/cloud/auth-url');
+        window.open(authRes.url, '_blank', 'noopener');
+        toast('已在浏览器打开 Google 授权页，请在授权后回到此窗口', 5000);
+      } catch (err) { toast(err.message, 4000); }
+    }
+
+    document.getElementById('pcSaveCredBtn').onclick = saveAndStartPcOAuth;
+    const authBtn = document.getElementById('pcAuthBtn');
+    if (authBtn) authBtn.onclick = async () => {
+      try {
+        const authRes = await api('/api/cloud/auth-url');
+        window.open(authRes.url, '_blank', 'noopener');
+      } catch (err) { toast(err.message, 4000); }
+    };
+
+    document.getElementById('pcAutoSync').onchange = async e => {
+      try {
+        await api('/api/cloud/settings', { method: 'POST', body: JSON.stringify({ auto_sync: e.target.checked }) });
+      } catch { }
+    };
+
+    const syncNowBtn = document.getElementById('pcSyncNowBtn');
+    if (syncNowBtn) syncNowBtn.onclick = async () => {
+      syncNowBtn.disabled = true; syncNowBtn.textContent = '同步中…';
+      try {
+        await api('/api/cloud/sync', { method: 'POST', body: '{}' });
+      } catch (err) { toast(err.message, 4000); }
+    };
+
+    const discBtn = document.getElementById('pcDisconnectBtn');
+    if (discBtn) discBtn.onclick = async () => {
+      if (!confirm('断开电脑端与 Google 云盘的连接？（云盘和本地已有的书与笔记均不会删除）')) return;
+      await api('/api/cloud/disconnect', { method: 'POST', body: '{}' });
+      openPcCloudModal();
+    };
+
+    const copyPairBtn = document.getElementById('pcCopyPairBtn');
+    if (copyPairBtn) copyPairBtn.onclick = async () => {
+      try {
+        const r = await api('/api/cloud/pair-code');
+        if (await copyText(r.code)) toast('手机配对码已复制！发到 iPhone 粘贴即可绑定', 3800);
+      } catch (err) { toast(err.message, 4000); }
+    };
+
+    const savePairBtn = document.getElementById('pcSavePairFileBtn');
+    if (savePairBtn) savePairBtn.onclick = async () => {
+      try {
+        const r = await api('/api/cloud/pair-code');
+        const blob = new Blob([r.code], { type: 'text/plain; charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '静读手机配对码.txt';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      } catch (err) { toast(err.message, 4000); }
+    };
+
+    // 弹窗打开期间每 1.5 秒刷新实时同步进度与授权回调完成状态
+    let wasConnected = st.connected;
+    let wasSyncing = st.syncing;
+    pcPollTimer = setInterval(async () => {
+      if (document.getElementById('modal')?.hidden) {
+        clearInterval(pcPollTimer);
+        return;
+      }
+      const cur = await fetchPcCloudStatus();
+      if (!cur) return;
+      if (cur.connected !== wasConnected || (wasSyncing && !cur.syncing)) {
+        wasConnected = cur.connected;
+        wasSyncing = cur.syncing;
+        openPcCloudModal();
+        if (!cur.syncing && typeof loadLibrary === 'function' && document.documentElement.dataset.view === 'library') {
+          loadLibrary();
+        }
+        return;
+      }
+      wasSyncing = cur.syncing;
+      const ph = document.getElementById('pcSyncPhase');
+      if (ph) ph.textContent = cur.syncing ? (cur.phase || '正在同步…') : `上次同步：${fmtTime(cur.lastSyncAt)} · 云端目录：/${cur.folderName}`;
+      const pw = document.getElementById('pcProgWrap');
+      const pb = document.getElementById('pcProgBar');
+      if (pw) pw.hidden = !cur.syncing;
+      if (pb && cur.total > 0) pb.style.width = Math.round((cur.done / cur.total) * 100) + '%';
+    }, 1500);
+  }
+
+  /* ══════════════════════ 初始化挂载 ══════════════════════ */
+  window.openCloudSyncModal = () => {
+    if (IS_CLOUD_STANDALONE) openStandaloneCloudModal();
+    else openPcCloudModal();
+  };
+
+  async function bootCloudUI() {
+    const btn = document.getElementById('btnCloud');
+    if (btn) btn.onclick = () => window.openCloudSyncModal();
+
+    if (IS_CLOUD_STANDALONE) {
+      // 先同步检查 localStorage 快速渲染首屏状态，无需阻塞等待 IndexedDB 建库
+      try {
+        const fastAuth = JSON.parse(localStorage.getItem(AUTH_LS_KEY) || 'null');
+        if (fastAuth && fastAuth.cid && fastAuth.rt) cloudRuntime.auth = fastAuth;
+      } catch { }
+      updateCloudHeaderBadge();
+      renderCloudWelcomeBanner();
+      await ensureLocalStateLoaded();
+      await loadCloudAuth();
+      updateCloudHeaderBadge();
+      renderCloudWelcomeBanner();
+      if (cloudRuntime.auth && navigator.onLine) {
+        setTimeout(() => syncStandaloneWithDrive({ silent: true }), 300);
+      }
+      // 切回前台或恢复网络时自动静默同步双端进度与新划线
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && cloudRuntime.auth && navigator.onLine) {
+          syncStandaloneWithDrive({ silent: true }).catch(() => {});
+        }
+      });
+      window.addEventListener('online', () => {
+        if (cloudRuntime.auth) syncStandaloneWithDrive({ silent: true }).catch(() => {});
+      });
+    } else {
+      fetchPcCloudStatus();
+      setInterval(fetchPcCloudStatus, 15000);
+      // 电脑端切回标签页时检查是否有手机端同步回来的更新进度
+      document.addEventListener('visibilitychange', async () => {
+        const activeBook = typeof book !== 'undefined' ? book : null;
+        if (document.hidden || document.documentElement.dataset.view !== 'reader' || !activeBook) return;
+        try {
+          const r = await api('/api/book/' + encodeURIComponent(activeBook.id));
+          if (r && r.progress) checkCrossDeviceProgress(r.progress);
+        } catch { }
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', bootCloudUI);
+  } else {
+    setTimeout(bootCloudUI, 0);
+  }
+})();

@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper" data-view="library">
+<head>
+<meta charset="utf-8"/>
+<meta name="jingdu-cloud-only" content="1"/>
+<script>window.JINGDU_CLOUD_ONLY=true;</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<title>静读</title>
+<!-- iPhone「添加到主屏幕」后按 App 全屏打开，不带 Safari 地址栏 -->
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="default"/>
+<meta name="apple-mobile-web-app-title" content="静读"/>
+<meta name="format-detection" content="telephone=no"/>
+<meta name="theme-color" content="#f7f4ee"/>
+<link rel="apple-touch-icon" href="./web/icon-180.png"/>
+<link rel="icon" href="./web/icon-180.png"/>
+<link rel="manifest" href="./manifest.json"/>
+<link rel="stylesheet" href="./web/style.css"/>
+<link rel="stylesheet" href="./web/share-card.css"/>
+</head>
+<body>
+
+<!-- ══════════════════════════ 书库 ══════════════════════════ -->
+<section id="library">
+  <header class="lib-head">
+    <div class="lib-title">静读</div>
+    <div class="lib-tools">
+      <input id="libSearch" class="inp" type="search" placeholder="搜书名、作者（繁简互通）…"/>
+      <button id="btnGlobalSearch" class="btn ghost" title="在所有书的正文里搜索">全库搜正文</button>
+      <button id="btnAllNotes" class="btn ghost" title="跨书翻检所有划线和批注">笔记</button>
+      <button id="btnCloud" class="btn ghost" title="Google 云盘双端同步与手机离线管理"><span class="cloud-dot off"></span>云同步</button>
+      <button id="btnTrash" class="btn ghost" title="被删掉的书在这里">回收站</button>
+      <button id="btnCache" class="btn ghost" title="清掉可以随时重建的缓存">清缓存</button>
+      <button id="btnImport" class="btn">＋ 导入</button>
+    </div>
+  </header>
+
+  <div class="lib-filter">
+    <button id="btnPick" class="btn ghost tiny">选择</button>
+    <select id="libraryView" class="inp tiny" aria-label="书库视图"><option value="covers">封面</option><option value="list">列表</option></select>
+    <span class="grow"></span>
+    <select id="kindFilter" class="inp tiny">
+      <option value="">全部格式</option>
+      <option value="epub">EPUB</option>
+      <option value="pdf">PDF</option>
+      <option value="pdf-scan">扫描件</option>
+      <option value="docx">Word</option>
+      <option value="txt">TXT</option>
+      <option value="md">Markdown</option>
+      <option value="html">HTML</option>
+    </select>
+    <select id="libSort" class="inp tiny">
+      <option value="last">最近阅读</option>
+      <option value="added">最近添加</option>
+      <option value="title">按书名</option>
+      <option value="progress">按进度</option>
+      <option value="notes">按笔记数</option>
+    </select>
+  </div>
+
+  <div id="dropzone" class="dropzone">
+    <div class="dz-inner">
+      <div class="dz-big">把 EPUB / PDF / Word / TXT / MD / MOBI 拖到这里</div>
+      <div class="dz-sub">或者直接填电脑上的路径，整个文件夹一次导进来</div>
+      <div class="dz-row">
+        <input id="pathInput" class="inp wide" type="text" placeholder="D:\躺赢仓库\施洛斯原话全集"/>
+        <button id="btnPathImport" class="btn">导入这个路径</button>
+      </div>
+      <div class="dz-row" style="margin-top:.6em">
+        <label class="chk"><input id="deepScan" type="checkbox"/> 含子文件夹</label>
+        <label class="chk"><input id="optSkipExisting" type="checkbox" checked/> 跳过已在书库里的</label>
+      </div>
+      <div class="dz-hint">PDF 会自动重排成书的样子：抽出正文、认标题、去页眉页脚，字号行距边距全部可调。</div>
+    </div>
+  </div>
+
+  <div id="importLog" class="import-log" hidden></div>
+  <div id="grid" class="grid"></div>
+  <div id="libraryPager" class="list-pager library-loader" aria-live="polite" hidden></div>
+  <div id="libEmpty" class="empty" hidden>书库还是空的 · 拖一本书进来试试</div>
+
+  <!-- 多选时浮在底部的操作条 -->
+  <div id="pickBar" class="pick-bar" hidden>
+    <span id="pickCount">已选 0 本</span>
+    <span class="grow"></span>
+    <button class="btn tiny ghost" id="pickAll">全选</button>
+    <button class="btn tiny ghost" id="pickFiltered">全选全部</button>
+    <button class="btn tiny ghost" id="pickPin">置顶</button>
+    <button class="btn tiny ghost danger" id="pickDel">删除</button>
+    <button class="btn tiny ghost" id="pickCancel">退出</button>
+  </div>
+</section>
+
+<!-- ══════════════════════════ 阅读 ══════════════════════════ -->
+<section id="reader" hidden>
+  <div id="progressline"><i></i></div>
+
+  <header id="topbar">
+    <div class="tb-left">
+      <button class="ic" id="btnBack" title="回书库 (Esc)">←</button>
+      <button class="ic" id="btnToc" title="目录 (T)">目录</button>
+    </div>
+    <div class="tb-mid" id="tbTitle"></div>
+    <div class="tb-right">
+      <button class="ic" id="btnEditText" title="点选正文段落或图片进行替换" aria-pressed="false">改文</button>
+      <button class="ic" id="btnPage" title="对照 PDF 原页 (P)" aria-label="原页" hidden>
+        <svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M8 13h8M8 17h5"/></svg>
+      </button>
+      <button class="ic simp" id="btnSimp" title="把繁体转成简体" aria-label="繁转简" hidden>简</button>
+      <button class="ic" id="btnShelf" title="回书架 (Esc)" aria-label="书架">
+        <svg viewBox="0 0 24 24"><path d="M4 4h4v16H4zM10 4h4v16h-4z"/><path d="M16.5 5l3.5.9-3 15.1-3.5-.9z"/></svg>
+      </button>
+      <button class="ic" id="btnSearch" title="搜索全书 (Ctrl+F)" aria-label="搜索">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L21 21"/></svg>
+      </button>
+      <button class="ic" id="btnNotes" title="笔记 (N)" aria-label="笔记">
+        <svg viewBox="0 0 24 24"><path d="M4 19.5L5 15 16.5 3.5a2.1 2.1 0 013 3L8 18l-4 1.5z"/><path d="M14.5 5.5l3 3"/></svg>
+      </button>
+      <button class="ic" id="btnMark" title="书签 (B)" aria-label="书签">
+        <svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/></svg>
+      </button>
+      <button class="ic strong" id="btnType" title="排版 (S)" aria-label="排版">Aa</button>
+    </div>
+  </header>
+
+  <main id="page">
+    <div id="doc"></div>
+    <div id="sentinel"></div>
+    <footer id="endnote" hidden>—— 全书完 ——</footer>
+  </main>
+
+  <div id="statusbar">
+    <span id="stChapter"></span>
+    <span id="stChap"></span>
+    <span id="stPct"></span>
+  </div>
+
+  <button id="btnBackJump" class="backjump" hidden title="回到跳转前的位置 (Backspace)">↩ 返回</button>
+  <button id="btnForwardJump" class="backjump" hidden title="前往刚才返回的位置">前进 ↪</button>
+
+</section>
+
+<!-- ══════════════════════════ 抽屉 · 目录 ══════════════════════════ -->
+<aside id="drawerToc" class="drawer left" hidden>
+  <div class="dr-head">
+    <span>目录</span>
+    <button class="ic small" data-close="drawerToc">✕</button>
+  </div>
+  <input id="tocFilter" class="inp" type="search" placeholder="筛选章节（繁简互通）…"/>
+  <div id="markList"></div>
+  <div id="tocList" class="dr-body"></div>
+</aside>
+
+<!-- ══════════════════════════ 抽屉 · 书签 ══════════════════════════ -->
+<aside id="drawerMarks" class="drawer right" hidden>
+  <div class="dr-head">
+    <span>书签 <b id="markCount">0</b></span>
+    <button class="ic small" data-close="drawerMarks">✕</button>
+  </div>
+  <div class="dr-actions">
+    <button class="btn tiny" id="btnAddMark">在当前位置加书签</button>
+    <span class="muted" style="font-size:.85em">或按 B</span>
+  </div>
+  <div id="markPanel" class="dr-body"></div>
+</aside>
+
+<!-- ══════════════════════════ 抽屉 · 笔记 ══════════════════════════ -->
+<aside id="drawerNotes" class="drawer right" hidden>
+  <div class="dr-head">
+    <span>笔记 <b id="noteCount">0</b></span>
+    <button class="ic small" data-close="drawerNotes">✕</button>
+  </div>
+  <input id="noteFilter" class="inp" type="search" placeholder="搜划线和批注（空格多词、繁简互通）…"/>
+  <div class="dr-actions"><span id="noteSaveStatus" role="status" aria-live="polite"></span><button id="noteRetry" class="btn tiny ghost" hidden>重试保存</button></div>
+  <div class="dr-actions">
+    <label class="chk"><input id="noteAll" type="checkbox"/> 搜全部书</label>
+    <span class="grow"></span>
+    <select id="noteSort" class="inp tiny">
+      <option value="pos">按书中顺序</option>
+      <option value="new">按记录时间</option>
+      <option value="hasnote">只看有批注的</option>
+    </select>
+  </div>
+  <div class="dr-actions">
+    <span class="colors small" id="noteColors">
+      <button class="dot y" data-c="y" title="只看黄"></button>
+      <button class="dot g" data-c="g" title="只看绿"></button>
+      <button class="dot b" data-c="b" title="只看蓝"></button>
+      <button class="dot r" data-c="r" title="只看红"></button>
+      <button class="dot u" data-c="u" title="只看下划线"></button>
+    </span>
+  </div>
+  <div class="dr-actions">
+    <button class="btn tiny" id="btnExportMd">导出本书</button>
+    <button class="btn tiny ghost" id="btnExportAll">导出全部</button>
+    <button class="btn tiny ghost" id="btnCopyAll">复制本书</button>
+    <button class="btn tiny ghost" id="btnBackups">备份与恢复</button>
+  </div>
+  <div id="noteList" class="dr-body"></div>
+</aside>
+
+<!-- ══════════════════════════ 面板 · 排版 ══════════════════════════ -->
+<aside id="panelType" class="drawer right wide" hidden>
+  <div class="dr-head">
+    <span>排版</span>
+    <button class="ic small" data-close="panelType">✕</button>
+  </div>
+
+  <div class="dr-body pad">
+
+    <p id="typeScope" class="muted"></p>
+    <div class="dr-actions"><button id="typeUseDefault" class="btn tiny ghost">使用全局默认</button><button id="typeMakeDefault" class="btn tiny ghost">设为全局默认</button></div>
+
+    <div class="preset-row">
+      <button class="preset" data-preset="comfort">舒适</button>
+      <button class="preset" data-preset="large">大字</button>
+      <button class="preset" data-preset="xl">特大</button>
+      <button class="preset" data-preset="xxl">超大</button>
+      <button class="preset" id="btnUndoType" disabled>↶ 撤销上一步</button>
+      <button class="preset ghost" data-preset="reset">恢复默认</button>
+    </div>
+
+    <div class="fs-jumbo">
+      <button class="fsbtn" data-step="-2">A−</button>
+      <div class="fs-read"><b id="fsRead">20</b><span>px</span></div>
+      <button class="fsbtn" data-step="2">A＋</button>
+    </div>
+    <div class="note-line">字号是总开关：行距、段距、缩进、栏宽都跟着按比例走。</div>
+
+    <h4>文字</h4>
+    <div class="ctl row"><label>简体电子书</label><button class="btn tiny ghost" id="btnSaveSimp">另存简体 EPUB</button></div>
+    <div class="note-line">保存整本书及已保存的改文、插图，原书保留。采用静读阅读排版；图片内文字保持原样。</div>
+    <div class="ctl" data-k="fs"><label>字号</label><input type="range" min="14" max="96" step="1"/><output></output></div>
+    <div class="ctl" data-k="weight"><label>字重</label><input type="range" min="300" max="700" step="100"/><output></output></div>
+    <div class="ctl" data-k="track"><label>字间距</label><input type="range" min="0" max="0.3" step="0.01"/><output></output></div>
+    <div class="ctl row"><label>字体</label><select id="fontSel" class="inp"></select></div>
+
+    <h4>行与段</h4>
+    <div class="ctl" data-k="lh"><label>行距</label><input type="range" min="1.2" max="3.4" step="0.05"/><output></output></div>
+    <div class="ctl" data-k="ps"><label>段间距</label><input type="range" min="0" max="3" step="0.1"/><output></output></div>
+    <div class="ctl row"><label>对齐</label>
+      <div class="seg" id="segAlign"><button data-v="left">左对齐</button><button data-v="justify">两端对齐</button></div>
+    </div>
+
+    <h4>两侧留白</h4>
+    <div class="ctl" data-k="padL"><label>左边距</label><input type="range" min="0" max="46" step="0.5"/><output></output></div>
+    <div class="ctl" data-k="padR"><label>右边距</label><input type="range" min="0" max="46" step="0.5"/><output></output></div>
+    <label class="chk"><input type="checkbox" id="lockPad" checked/> 左右联动</label>
+    <div class="note-line">左右可以不对称：单眼看书时把正文挪到顺眼的那一侧，比强制居中省力。</div>
+
+    <h4>底色</h4>
+    <div class="themes" id="themeRow">
+      <button data-theme="paper"  style="--sw:#f7f4ee;--sf:#2b2825">纸白</button>
+      <button data-theme="warm"   style="--sw:#f4e8d0;--sf:#3a3226">米黄</button>
+      <button data-theme="green"  style="--sw:#d3e5d3;--sf:#1f2b21">豆绿</button>
+      <button data-theme="white"  style="--sw:#ffffff;--sf:#111111">纯白</button>
+      <button data-theme="night"  style="--sw:#181b20;--sf:#b8c0ca">夜色</button>
+      <button data-theme="black"  style="--sw:#000000;--sf:#f2f2f2">黑底</button>
+    </div>
+    <div class="ctl row"><label>自定义</label>
+      <span class="cpair">底 <input type="color" id="cBg"/> 字 <input type="color" id="cFg"/>
+      <button class="btn tiny ghost" id="btnCustom">用这两色</button></span>
+    </div>
+
+    <h4>看得更清</h4>
+    <div class="ctl" data-k="ui"><label>界面缩放</label><input type="range" min="0.8" max="2" step="0.05"/><output></output></div>
+    <div class="ctl" data-k="imgw"><label>插图最大宽</label><input type="range" min="20" max="100" step="5"/><output></output></div>
+    <div class="ctl" data-k="overlap"><label>翻页重叠</label><input type="range" min="0" max="6" step="1"/><output></output></div>
+    <div class="note-line">空格 / PageDown 翻一屏时，会重复上一屏最后几行，避免丢行。</div>
+
+    <div class="dr-foot">
+      <button class="btn ghost tiny" id="btnShortcuts">快捷键一览</button>
+    </div>
+  </div>
+</aside>
+
+<!-- ══════════════════════════ 搜索 ══════════════════════════ -->
+<div id="searchPanel" class="drawer right" hidden>
+  <div class="dr-head">
+    <span>搜索</span>
+    <button class="ic small" data-close="searchPanel">✕</button>
+  </div>
+  <input id="searchInput" class="inp" type="search" placeholder="搜正文… 空格多词 / &quot;精确短语&quot;" autocomplete="off"/>
+  <div class="dr-actions">
+    <select id="searchScope" class="inp tiny" aria-label="搜索范围"><option value="book">本书</option><option value="chapter">当前章节</option><option value="all">全部书</option></select>
+    <label class="chk"><input type="checkbox" id="searchCase"/> 区分大小写</label>
+    <span id="searchStat" class="muted"></span>
+  </div>
+  <div id="searchList" class="dr-body"></div>
+  <div id="searchPager" class="list-pager" hidden></div>
+</div>
+
+<!-- ══════════════════════════ 浮动件 ══════════════════════════ -->
+<div id="selTool" class="seltool" hidden>
+  <div class="colors">
+    <button class="dot y" data-c="y" title="黄"></button>
+    <button class="dot g" data-c="g" title="绿"></button>
+    <button class="dot b" data-c="b" title="蓝"></button>
+    <button class="dot r" data-c="r" title="红"></button>
+    <button class="dot u" data-c="u" title="下划线"></button>
+  </div>
+  <span class="sep"></span>
+  <button data-act="note">批注</button>
+  <button data-act="copy">复制</button>
+  <button data-act="quote">引用复制</button>
+  <button data-act="share">分享卡片</button>
+  <button data-act="find">搜本书</button>
+  <button data-act="edit" id="selEditParagraph">修改整段</button>
+</div>
+
+<div id="notePop" class="notepop" hidden>
+  <div class="np-quote" id="npQuote"></div>
+  <textarea id="npText" placeholder="写点想法…（Ctrl+Enter 保存）"></textarea>
+  <div class="np-row">
+    <div class="colors small">
+      <button class="dot y" data-c="y"></button><button class="dot g" data-c="g"></button>
+      <button class="dot b" data-c="b"></button><button class="dot r" data-c="r"></button>
+      <button class="dot u" data-c="u"></button>
+    </div>
+    <span class="grow"></span>
+    <button class="btn tiny ghost" id="npShare">分享卡片</button>
+    <button class="btn tiny ghost" id="npDelete">删除</button>
+    <button class="btn tiny" id="npSave">保存</button>
+  </div>
+</div>
+
+<div id="lightbox" hidden>
+  <img id="lbImg" alt=""/>
+  <div class="lb-bar">
+    <span id="lbHint">滚轮或双指缩放 · 拖动平移 · 双击还原 · Esc 关闭</span>
+    <button id="lbZoomOut" title="缩小" aria-label="缩小">−</button>
+    <button id="lbZoomReset" title="适应屏幕" aria-label="还原">1:1</button>
+    <button id="lbZoomIn" title="放大" aria-label="放大">＋</button>
+    <button id="lbClose" title="关闭" aria-label="关闭">✕</button>
+  </div>
+</div>
+
+<div id="offlineBar" hidden>
+  <b>连不上静读服务</b>
+  <span>刚才的改动还留在这个页面里，暂时没能存到电脑上。请回电脑点一下托盘里的「静」字，或运行「启动静读.vbs」。</span>
+  <button id="offRetry">重试</button>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<dialog id="footnotePreview" aria-label="脚注预览"><div class="dr-head"><span>脚注</span><button id="footnoteClose" class="btn tiny ghost">关闭</button></div><div id="footnoteBody"></div><div class="dr-actions"><button id="footnoteGo" class="btn tiny">前往注释</button></div></dialog>
+<div id="scrim" hidden></div>
+
+<div id="modal" class="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head"><span id="modalTitle"></span><button class="ic small" id="modalClose">✕</button></div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<!-- accept 必须和 server.py 的 SUPPORTED 保持一致：漏掉的格式在「选择文件」
+     对话框里根本看不见，等于那个格式没做出来（docx / mobi 之前就是这样） -->
+<input id="filePicker" type="file" multiple hidden
+       accept=".epub,.pdf,.txt,.md,.markdown,.htm,.html,.docx,.mobi,.azw,.azw3,.fb2,.rtf,.odt,.lit,.pdb"/>
+
+<div id="editBar" hidden>
+  <span id="editBarHint">点选要替换的正文段落或图片</span>
+  <button class="btn tiny ghost" id="editInsertImage" aria-pressed="false">插入图片</button>
+  <button class="btn tiny ghost" id="editHistory">修订记录</button>
+  <button class="btn tiny" id="editDone">结束编辑</button>
+</div>
+
+<div id="paragraphEditor" role="dialog" aria-modal="true" aria-labelledby="editHeading" hidden>
+  <div class="paragraph-editor-box">
+    <div class="edit-head">
+      <div><strong id="editHeading">修改段落</strong><div class="muted" id="editLocation"></div></div>
+      <button class="btn tiny ghost" id="editClose">关闭</button>
+    </div>
+    <div class="edit-body">
+      <div class="edit-version-row"><label for="editVersion">载入版本</label><select id="editVersion" class="inp"></select></div>
+      <div id="editDraft" hidden>这里有上次未保存的本机草稿。<button class="btn tiny ghost" id="editRecoverDraft">取回草稿</button></div>
+      <div class="edit-columns">
+        <div><h3>当前正文</h3><div id="editOriginal" class="edit-original" tabindex="0"></div></div>
+        <div><label for="editText" class="edit-label">替换文字</label><textarea id="editText" spellcheck="false" placeholder="在这里粘贴新译文…"></textarea></div>
+      </div>
+      <div id="editProtectedHint" class="muted" hidden>脚注、链接和图片用下方标记保留。粘贴新译文后，可点标记补到光标处。</div>
+      <div id="editProtected"></div>
+      <div id="editPreview" hidden><h3>替换后预览</h3><div id="editPreviewText"></div></div>
+      <p class="edit-help muted">保存到静读书库，原 EPUB / PDF 文件保留。段内加粗、斜体等会随新文字重置；脚注、图片和链接标记保留。原划线和批注会保留，无法匹配新文字的划线会标明“原文已变动”。</p>
+    </div>
+    <div class="edit-foot">
+      <div id="editStatus" role="status" aria-live="polite"></div>
+      <div class="edit-actions">
+        <button class="btn tiny ghost" id="editReload" hidden>重新载入当前正文，保留我的输入</button>
+        <button class="btn ghost" id="editPreviewButton" aria-expanded="false">预览</button>
+        <button class="btn" id="editSave">保存并返回 · Ctrl+Enter</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<dialog id="imageEditor" aria-labelledby="imageEditHeading">
+  <div class="edit-head"><div><strong id="imageEditHeading">替换正文图片</strong><div id="imageEditLocation" class="muted"></div></div><button id="imageEditClose" class="btn tiny ghost">关闭</button></div>
+  <div class="edit-body">
+    <div class="edit-version-row" id="imageEditVersionRow"><label for="imageEditVersion">载入版本</label><select id="imageEditVersion" class="inp"></select></div>
+    <div id="imageInsertPosition" hidden><div class="edit-version-row"><label for="imageInsertSide">插入位置</label><select id="imageInsertSide" class="inp"><option value="after">所选段落 / 图片之后</option><option value="before">所选段落 / 图片之前</option><option value="start">本章开头</option><option value="end">本章末尾</option></select></div><p id="imageInsertContext" class="muted"></p><p class="edit-help muted">点在图注、列表或表格内时，新图片放在整组图文、列表或表格的前后。</p></div>
+    <div id="imageEditPaste" tabindex="0" role="group" aria-label="粘贴正文图片"><strong>直接按 Ctrl+V 粘贴图片</strong><span>复制图片或截图后，在此窗口粘贴；预览无误后按 Ctrl+Enter 保存。</span></div>
+    <label for="imageEditFile" class="edit-label">或选择图片文件</label><input type="file" id="imageEditFile" accept="image/png,image/jpeg,image/webp,image/gif"/>
+    <div class="edit-columns image-edit-columns"><div id="imageEditCurrentColumn"><h3>当前图片</h3><img id="imageEditCurrent" alt="当前正文图片"/><p id="imageEditEmpty" class="muted" hidden>此插图已移除，可载入历史版本恢复。</p></div><div><h3>保存后预览</h3><img id="imageEditPreview" alt="待保存的正文图片"/><p id="imageEditPreviewEmpty" class="muted" hidden>请粘贴或选择图片</p></div></div>
+    <p class="edit-help muted">支持 PNG、JPEG、WebP、GIF，最多 20MB、4000 万像素。修改保存在静读阅读页，原书、原图和文字保留；可恢复历史版本或移除新增插图。PDF 原页查看仍显示源文件。未保存的图片仅在本次编辑中保留。</p>
+  </div>
+  <div class="edit-foot"><div id="imageEditStatus" role="status" aria-live="polite"></div><div class="edit-actions"><button id="imageEditReload" class="btn ghost" hidden>重新载入当前图片，保留我的输入</button><button id="imageEditSave" class="btn" disabled>保存替换</button></div></div>
+</dialog>
+<dialog id="shareCard" aria-labelledby="shareHeading">
+  <header class="sc-head"><div><span class="sc-eyebrow">静读 · 留住一段好文字</span><h2 id="shareHeading">书摘成笺</h2></div><button id="scClose" class="btn ghost" aria-label="关闭分享卡片">关闭</button></header>
+  <div class="sc-layout">
+    <section class="sc-stage" aria-label="卡片预览"><img id="scPreview" alt="分享卡片预览"/><p id="scDimensions"></p></section>
+    <section class="sc-controls" aria-label="卡片设置">
+      <fieldset><legend>卡片风格</legend><div class="sc-themes">
+        <button type="button" data-sc-theme="paper" aria-pressed="true"><i></i>暖白</button><button type="button" data-sc-theme="ink" aria-pressed="false"><i></i>墨黑</button>
+        <button type="button" data-sc-theme="persona" class="sc-theme-special" aria-pressed="false"><i>★</i><span>女神异闻录<small>红黑宣言 · 锐角拼贴</small></span></button>
+        <button type="button" data-sc-theme="oldmoney" class="sc-theme-special" aria-pressed="false"><i>●</i><span>成为巴菲特<small>橙金剪影 · 思维图谱</small></span></button>
+        <button type="button" data-sc-theme="zen" class="sc-theme-special" aria-pressed="false"><i>◯</i><span>箭术与禅心<small>宣纸墨相 · 一箭一心</small></span></button>
+        <button type="button" data-sc-theme="taleb" class="sc-theme-special" aria-pressed="false"><i>∿</i><span>黑天鹅 · 反脆弱<small>塔勒布 · 随机漫步的傻瓜</small></span></button>
+      </div></fieldset>
+      <div class="sc-pair"><label>画幅<select id="scFormat" class="inp"><option value="portrait">竖版 · 3:4</option><option value="square">方形 · 1:1</option><option value="auto">随文长笺</option></select></label><label>字号<select id="scSize" class="inp"><option value="38">精巧</option><option value="44" selected>舒展</option><option value="50">醒目</option></select></label></div>
+      <label for="scText">摘录 <span class="sc-muted">仅调整卡片，不改正文</span></label><textarea id="scText" rows="5" spellcheck="false"></textarea>
+      <label for="scThought">我的感想 <span class="sc-muted">可选</span></label><textarea id="scThought" rows="2" maxlength="600" placeholder="写下一点此刻的想法…"></textarea>
+      <label for="scSignature">署名 <span class="sc-muted">可选</span></label><input id="scSignature" class="inp" maxlength="50" placeholder="你的名字或笔名"/>
+      <label class="sc-check"><input type="checkbox" id="scLocation" checked/> 显示章节与阅读位置</label>
+      <p class="sc-help">高清 PNG · 本机生成<br/>长摘录会自动加高，文字完整保留。最多 6,000 字符。</p>
+    </section>
+  </div>
+  <footer class="sc-foot"><span id="scStatus" role="status" aria-live="polite"></span><div><button id="scCopy" class="btn ghost">复制图片</button><button id="scShare" class="btn ghost" hidden>系统分享</button><a id="scDownload" class="btn" download="静读书摘.png">保存图片</a></div></footer>
+</dialog>
+<script src="./web/cloud.js"></script>
+<script src="./web/share-card.js"></script>
+<script src="./web/editor.js"></script>
+<script src="./web/image-editor.js"></script>
+<script src="./web/notes-sync.js"></script>
+<script src="./web/reading-preferences.js"></script>
+<script src="./web/search.js"></script>
+<script src="./web/backups.js"></script>
+<script src="./web/navigation.js"></script>
+<script src="./web/import-preview.js"></script>
+<script src="./web/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+/* ══════════════ 静读 · 手机离线 PWA Service Worker ══════════════
+ * 职责：
+ * 1. 离线缓存完整 App Shell（HTML / CSS / JS / 繁简字表 / 图标），飞行模式下秒开应用。
+ * 2. 直接从共享 IndexedDB (`jingdu-cloud-v1`) 响应 `/api/book/<bid>/cover|res|image-res|page`
+ *    二进制图片请求，无需把章节 HTML 改写成易泄漏的 blob: URL，懒加载与缩放完全原生工作。
+ */
+'use strict';
+
+const SHELL_CACHE = 'jingdu-shell-0e01c0d167';
+const DB_NAME = 'jingdu-cloud-v1';
+const DB_VERSION = 1;
+
+const SHELL_ASSETS = [
+  './',
+  './index.html',
+  './manifest.json',
+  './web/style.css',
+  './web/share-card.css',
+  './web/t2s-map.json',
+  './web/icon-180.png',
+  './web/icon-512.png',
+  './web/cloud.js',
+  './web/share-card.js',
+  './web/editor.js',
+  './web/image-editor.js',
+  './web/notes-sync.js',
+  './web/reading-preferences.js',
+  './web/search.js',
+  './web/backups.js',
+  './web/navigation.js',
+  './web/import-preview.js',
+  './web/app.js'
+];
+
+let dbPromise = null;
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      if (!db.objectStoreNames.contains('covers')) db.createObjectStore('covers');
+      if (!db.objectStoreNames.contains('books')) db.createObjectStore('books');
+      if (!db.objectStoreNames.contains('chapters')) db.createObjectStore('chapters');
+      if (!db.objectStoreNames.contains('assets')) db.createObjectStore('assets');
+      if (!db.objectStoreNames.contains('texts')) db.createObjectStore('texts');
+      if (!db.objectStoreNames.contains('notes')) db.createObjectStore('notes');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
+  });
+  return dbPromise;
+}
+
+function idbGet(storeName, key) {
+  return openDB().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+self.addEventListener('install', event => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE)
+      .then(cache => cache.addAll(SHELL_ASSETS))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== SHELL_CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+async function serveBookMedia(pathname) {
+  const m = pathname.match(/\/api\/book\/([^/]+)\/(.+)$/);
+  if (!m) return null;
+  let bid = '';
+  try { bid = decodeURIComponent(m[1]); } catch { bid = m[1]; }
+  const tail = m[2];
+
+  if (tail === 'cover') {
+    const cov = await idbGet('covers', bid).catch(() => null)
+      || await idbGet('assets', bid + '/cover').catch(() => null);
+    if (cov && cov.blob) {
+      return new Response(cov.blob, {
+        status: 200,
+        headers: {
+          'Content-Type': cov.mime || 'image/webp',
+          'Cache-Control': 'public, max-age=86400'
+        }
+      });
+    }
+    return new Response('', { status: 404 });
+  }
+
+  let decodedTail = tail;
+  try {
+    decodedTail = tail.split('/').map(decodeURIComponent).join('/');
+  } catch { }
+
+  if (decodedTail.startsWith('res/') || decodedTail.startsWith('image-res/') || decodedTail.startsWith('page/')) {
+    const rec = await idbGet('assets', bid + '/' + decodedTail).catch(() => null);
+    if (rec && rec.blob) {
+      return new Response(rec.blob, {
+        status: 200,
+        headers: {
+          'Content-Type': rec.mime || 'application/octet-stream',
+          'Cache-Control': 'public, max-age=604800'
+        }
+      });
+    }
+    return new Response('', { status: 404 });
+  }
+  return null;
+}
+
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // 1. 书籍封面与正文插图直接从 IndexedDB 响应
+  if (url.pathname.includes('/api/book/')) {
+    event.respondWith(
+      serveBookMedia(url.pathname).then(res => res || fetch(req))
+    );
+    return;
+  }
+
+  // 2. 同源静态壳资源：Stale-While-Revalidate，保证离线秒开且在线自动静默热更
+  event.respondWith((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    const cached = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+    const netPromise = fetch(req).then(resp => {
+      if (resp && resp.ok && resp.type === 'basic') {
+        cache.put(req, resp.clone()).catch(() => {});
+      }
+      return resp;
+    }).catch(() => null);
+
+    if (cached) return cached;
+    const net = await netPromise;
+    if (net) return net;
+    if (req.mode === 'navigate') {
+      const indexFallback = await cache.match('./index.html') || await cache.match('./');
+      if (indexFallback) return indexFallback;
+    }
+    return new Response('离线状态下未找到该资源', { status: 503 });
+  })());
+});
