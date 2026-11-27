@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-9c58e6b1dc';
+const SHELL_CACHE = 'jingdu-shell-8263c55897';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 

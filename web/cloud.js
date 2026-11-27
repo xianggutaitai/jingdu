@@ -467,6 +467,23 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     await idbSet('kv', 'auth', null).catch(() => {});
   }
 
+  async function rawFetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      return await rawFetch(url, { ...options, signal: ac.signal });
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        let host = url;
+        try { host = new URL(url).hostname; } catch { }
+        throw new Error(`连接 ${host} 超时（超过 ${Math.round(timeoutMs / 1000)} 秒未响应，请检查手机梯子/VPN 是否开启全局代理）`);
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function getDriveAccessToken(force = false) {
     const auth = await loadCloudAuth();
     if (!auth) throw new Error('尚未连接 Google 云盘');
@@ -480,11 +497,11 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       refresh_token: auth.rt,
       grant_type: 'refresh_token'
     });
-    const resp = await rawFetch(OAUTH_TOKEN_URL, {
+    const resp = await rawFetchWithTimeout(OAUTH_TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString()
-    });
+    }, 12000);
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.access_token) {
       throw new Error(data.error_description || data.error || ('令牌刷新失败 HTTP ' + resp.status));
@@ -496,13 +513,13 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return auth.accessToken;
   }
 
-  async function driveFetch(url, options = {}, retryAuth = true) {
+  async function driveFetch(url, options = {}, retryAuth = true, timeoutMs = 15000) {
     const tok = await getDriveAccessToken(false);
     const headers = { ...(options.headers || {}), Authorization: 'Bearer ' + tok };
-    const resp = await rawFetch(url, { ...options, headers });
+    const resp = await rawFetchWithTimeout(url, { ...options, headers }, timeoutMs);
     if (resp.status === 401 && retryAuth) {
       const fresh = await getDriveAccessToken(true);
-      return rawFetch(url, { ...options, headers: { ...(options.headers || {}), Authorization: 'Bearer ' + fresh } });
+      return rawFetchWithTimeout(url, { ...options, headers: { ...(options.headers || {}), Authorization: 'Bearer ' + fresh } }, timeoutMs);
     }
     return resp;
   }
@@ -538,7 +555,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
   }
 
   async function driveDownloadBinary(fileId, expectedBytes, onProgress) {
-    const r = await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`);
+    const r = await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`, {}, true, 120000);
     if (!r.ok) throw new Error('下载离线书包失败 HTTP ' + r.status);
     const total = Number(r.headers.get('Content-Length') || expectedBytes || 0);
     if (!r.body || !onProgress) return r.arrayBuffer();
@@ -631,13 +648,20 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
     cloudRuntime.syncing = true;
     cloudRuntime.lastError = '';
-    cloudRuntime.phase = '正在同步云端书架与进度…';
-    updateCloudHeaderBadge();
-    renderCloudWelcomeBanner();
+    const setSyncStep = (pct, msg) => {
+      cloudRuntime.phase = msg;
+      cloudRuntime.stepPct = pct;
+      updateCloudHeaderBadge();
+      renderCloudWelcomeBanner();
+    };
+    setSyncStep(20, '[1/3] 正在连接 Google 验证访问令牌…');
 
     try {
+      await getDriveAccessToken(false);
+      setSyncStep(55, '[2/3] 令牌验证成功 · 正在读取云盘目录…');
       const filesMap = await driveListFolder(auth.fid);
       const remoteStateFile = filesMap.get('state.json');
+      setSyncStep(85, '[3/3] 已连接云盘 · 正在下载 54 本书架清单…');
       const remoteState = remoteStateFile
         ? (await driveDownloadJson(remoteStateFile.id)) || {}
         : {};
@@ -1546,10 +1570,11 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
     if (cloudRuntime.auth && !hasBooks) {
       if (cloudRuntime.syncing) {
+        const pct = cloudRuntime.stepPct || 25;
         host.innerHTML = `
           <h3>正在从 Google 云盘拉取书库…</h3>
-          <p class="muted" style="margin-bottom:.7em">${esc(cloudRuntime.phase || '正在连接 Google Drive 接口，请稍候 2～3 秒…')}</p>
-          <div class="cloud-prog-bar"><i style="width:45%"></i></div>
+          <p class="muted" style="margin-bottom:.7em">${esc(cloudRuntime.phase || '正在连接 Google Drive 接口…')}</p>
+          <div class="cloud-prog-bar"><i style="width:${pct}%"></i></div>
         `;
       } else {
         const errHint = cloudRuntime.lastError
