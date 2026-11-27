@@ -416,8 +416,10 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
   };
 
   function parsePairCode(input) {
-    const clean = String(input || '').trim().replace(/\s+/g, '');
-    if (!clean) throw new Error('请粘贴配对码');
+    const rawStr = String(input || '').trim();
+    if (!rawStr) throw new Error('请粘贴配对码');
+    const matchJdp = rawStr.match(/JDP1\.[A-Za-z0-9_-]+/);
+    const clean = matchJdp ? matchJdp[0] : rawStr.replace(/\s+/g, '');
     // 兼容直接粘贴 JSON 或 JDP1.<base64url>
     if (clean.startsWith('{')) {
       const j = JSON.parse(clean);
@@ -631,6 +633,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     cloudRuntime.lastError = '';
     cloudRuntime.phase = '正在同步云端书架与进度…';
     updateCloudHeaderBadge();
+    renderCloudWelcomeBanner();
 
     try {
       const filesMap = await driveListFolder(auth.fid);
@@ -701,33 +704,43 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         }
       }
 
-      // 5. 增量同步笔记（仅下载哈希变化的书 + 上传手机端新划线的书）
+      st.notesIndex = { ...(remoteState.notesIndex || {}), ...(st.notesIndex || {}) };
+      for (const k of Object.keys(remoteState.notesIndex || {})) {
+        st.notesIndex[k] = remoteState.notesIndex[k];
+      }
+
+      // 先立即落盘并渲染 54 本书架（仅需 ~1.5 秒），绝不让后续笔记/封面拉取阻塞首屏出书！
+      await persistLocalState();
+      renderCloudWelcomeBanner();
+      if (document.documentElement.dataset.view === 'library' && typeof loadLibrary === 'function') {
+        await loadLibrary();
+      }
+
+      // 5. 增量同步笔记（仅当手机端实际改过笔记 isDirty 时才上传；云端笔记并行拉取）
       const rNotesIdx = { ...(remoteState.notesIndex || {}) };
-      const noteBidsToCheck = new Set([
-        ...Object.keys(rNotesIdx),
-        ...cloudRuntime.dirtyNotes
-      ]);
-      for (const bid of noteBidsToCheck) {
+      const dirtyList = [...cloudRuntime.dirtyNotes];
+      const pullList = Object.keys(rNotesIdx).filter(bid => {
+        if (cloudRuntime.dirtyNotes.has(bid)) return false;
+        const rFile = filesMap.get(`note.${bid}.json`);
+        const rIdx = rNotesIdx[bid] || {};
+        const remoteSig = rIdx.hash || rFile?.md5Checksum || '';
+        return !!(rFile && remoteSig && remoteSig !== cloudRuntime.syncedNoteHashes[bid]);
+      });
+
+      // 5a. 先处理手机本地有新划线的书（合并后写回云盘）
+      for (const bid of dirtyList) {
         const fname = `note.${bid}.json`;
         const rFile = filesMap.get(fname);
-        const rIdx = rNotesIdx[bid] || {};
-        const isDirty = cloudRuntime.dirtyNotes.has(bid);
-        const remoteHash = rIdx.hash || rFile?.md5Checksum || '';
-        const remoteChanged = !!(rFile && remoteHash !== cloudRuntime.syncedNoteHashes[bid]);
-
-        if (!isDirty && !remoteChanged) continue;
-
         let localNotes = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
-        if (rFile && (remoteChanged || isDirty)) {
+        if (rFile) {
           const remoteNotes = await driveDownloadJson(rFile.id).catch(() => ({ items: [], deleted: [] }));
           localNotes = mergeNoteObjects(localNotes, remoteNotes);
           await idbSet('notes', bid, localNotes);
         }
-
-        const mergedHash = await computeNotesHash(localNotes);
-        if (isDirty || (rIdx.hash && rIdx.hash !== mergedHash) || (!rFile && (localNotes.items?.length || localNotes.deleted?.length))) {
+        if (localNotes.items?.length || localNotes.deleted?.length || rFile) {
           cloudRuntime.phase = '正在上传新划线与批注…';
           updateCloudHeaderBadge();
+          const mergedHash = await computeNotesHash(localNotes);
           const upInfo = await driveUploadJson(auth.fid, fname, {
             bid,
             contentRevision: (st.books.find(x => x.id === bid)?.contentRevision) || 0,
@@ -736,18 +749,11 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
             updatedAt: Date.now()
           }, rFile?.id);
           const cnt = (localNotes.items || []).filter(i => !i.mark).length;
-          rNotesIdx[bid] = {
-            fileId: upInfo.id,
-            hash: mergedHash,
-            count: cnt,
-            updatedAt: Date.now()
-          };
+          rNotesIdx[bid] = { fileId: upInfo.id, hash: mergedHash, count: cnt, updatedAt: Date.now() };
           cloudRuntime.syncedNoteHashes[bid] = mergedHash;
-          cloudRuntime.dirtyNotes.delete(bid);
           needPushState = true;
-        } else {
-          cloudRuntime.syncedNoteHashes[bid] = remoteHash || mergedHash;
         }
+        cloudRuntime.dirtyNotes.delete(bid);
       }
       st.notesIndex = rNotesIdx;
 
@@ -774,37 +780,59 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       cloudRuntime.phase = '已同步';
       await persistLocalState();
 
-      // 7. 后台静默同步全书架缩略图包 covers.jdbpak（仅当封面哈希变化时下载一次）
+      // 7. 后台并行拉取封面缩略图合集 + 远端已有笔记（不阻塞主界面交互）
       const localCoversHash = await idbGet('kv', 'coversHash').catch(() => '');
       const rCov = st.covers || {};
       const covFile = filesMap.get('covers.jdbpak');
       const covId = rCov.fileId || covFile?.id;
-      if (covId && rCov.hash && rCov.hash !== localCoversHash) {
+      if (covId && (!localCoversHash || rCov.hash !== localCoversHash)) {
         driveDownloadBinary(covId, rCov.size).then(async buf => {
-          await unpackCoversBundle(buf, rCov.hash);
-          hydrateBrokenBookImages();
+          await unpackCoversBundle(buf, rCov.hash || 'ok');
           if (document.documentElement.dataset.view === 'library' && typeof renderLibrary === 'function') {
             renderLibrary();
           }
+          hydrateAllBookImages();
         }).catch(() => {});
+      } else {
+        hydrateAllBookImages();
       }
 
-      // 8. 刷新界面（书架或跨端阅读位置提醒）
-      const activeBook = typeof book !== 'undefined' ? book : null;
-      if (document.documentElement.dataset.view === 'library' && typeof loadLibrary === 'function') {
-        await loadLibrary();
-      } else if (document.documentElement.dataset.view === 'reader' && activeBook) {
-        checkCrossDeviceProgress(st.progress[activeBook.id]);
-        // 同步更新当前打开书籍的划线
-        const latestNotes = await idbGet('notes', activeBook.id).catch(() => null);
-        if (latestNotes && typeof mergePendingNotes === 'function' && typeof adoptNotes === 'function') {
-          const merged = mergePendingNotes(latestNotes, activeBook.id);
-          if (JSON.stringify(merged.items) !== JSON.stringify(notes)) {
-            notes = merged.items;
-            tombstones = merged.deleted;
-            adoptNotes(notes);
+      if (pullList.length) {
+        (async () => {
+          for (let i = 0; i < pullList.length; i += 4) {
+            const batch = pullList.slice(i, i + 4);
+            await Promise.all(batch.map(async bid => {
+              const rFile = filesMap.get(`note.${bid}.json`);
+              const rIdx = rNotesIdx[bid] || {};
+              if (!rFile) return;
+              const remoteNotes = await driveDownloadJson(rFile.id).catch(() => null);
+              if (!remoteNotes) return;
+              const localNotes = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
+              const merged = mergeNoteObjects(localNotes, remoteNotes);
+              await idbSet('notes', bid, merged);
+              cloudRuntime.syncedNoteHashes[bid] = rIdx.hash || rFile.md5Checksum || 'synced';
+            }));
           }
-        }
+          await persistLocalState();
+          const activeBook = typeof book !== 'undefined' ? book : null;
+          if (document.documentElement.dataset.view === 'reader' && activeBook) {
+            const latestNotes = await idbGet('notes', activeBook.id).catch(() => null);
+            if (latestNotes && typeof mergePendingNotes === 'function' && typeof adoptNotes === 'function') {
+              const merged = mergePendingNotes(latestNotes, activeBook.id);
+              if (JSON.stringify(merged.items) !== JSON.stringify(notes)) {
+                notes = merged.items;
+                tombstones = merged.deleted;
+                adoptNotes(notes);
+              }
+            }
+          }
+        })().catch(() => {});
+      }
+
+      // 8. 若正在阅读某本书，检查跨端进度续读提醒
+      const activeBook = typeof book !== 'undefined' ? book : null;
+      if (document.documentElement.dataset.view === 'reader' && activeBook) {
+        checkCrossDeviceProgress(st.progress[activeBook.id]);
       }
 
       if (!silent && typeof toast === 'function') toast('云端同步完成');
@@ -1386,10 +1414,10 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     }
   }
 
-  function hydrateBrokenBookImages() {
+  function hydrateAllBookImages() {
     if (!IS_CLOUD_STANDALONE) return;
     document.querySelectorAll('img[src*="/api/book/"]').forEach(img => {
-      if (img.complete && img.naturalWidth === 0) hydrateImgElement(img);
+      hydrateImgElement(img);
     });
   }
 
@@ -1502,7 +1530,8 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     let host = document.getElementById('cloudSetupBanner');
     const lib = document.getElementById('library');
     if (!lib) return;
-    if (cloudRuntime.auth) {
+    const hasBooks = (cloudRuntime.state?.books?.length || 0) > 0;
+    if (cloudRuntime.auth && hasBooks) {
       if (host) host.hidden = true;
       return;
     }
@@ -1514,6 +1543,37 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       lib.insertBefore(host, filterBar ? filterBar.nextSibling : lib.firstChild);
     }
     host.hidden = false;
+
+    if (cloudRuntime.auth && !hasBooks) {
+      if (cloudRuntime.syncing) {
+        host.innerHTML = `
+          <h3>正在从 Google 云盘拉取书库…</h3>
+          <p class="muted" style="margin-bottom:.7em">${esc(cloudRuntime.phase || '正在连接 Google Drive 接口，请稍候 2～3 秒…')}</p>
+          <div class="cloud-prog-bar"><i style="width:45%"></i></div>
+        `;
+      } else {
+        const errHint = cloudRuntime.lastError
+          ? `连接出错：<b>${esc(cloudRuntime.lastError)}</b><br/><span style="font-size:.92em">请确认：① iPhone 已开启代理/VPN（确保 Safari 能正常访问 Google）；② 若刚在电脑端重新授权过，请重新复制最新配对码。</span>`
+          : '云端暂未读取到书架索引，请点下方按钮重试同步。';
+        host.innerHTML = `
+          <h3>尚未拉取到云端书籍</h3>
+          <p class="muted">${errHint}</p>
+          <div style="display:flex;gap:.55em;flex-wrap:wrap">
+            <button class="btn" id="bannerRetrySync">立即重试同步</button>
+            <button class="btn ghost" id="bannerResetPair">重新粘贴配对码</button>
+          </div>
+        `;
+        document.getElementById('bannerRetrySync').onclick = () => syncStandaloneWithDrive({ silent: false });
+        document.getElementById('bannerResetPair').onclick = async () => {
+          await clearCloudAuth();
+          cloudRuntime.lastError = '';
+          renderCloudWelcomeBanner();
+          updateCloudHeaderBadge();
+        };
+      }
+      return;
+    }
+
     host.innerHTML = `
       <h3>连接你的 Google 云盘书库</h3>
       <p class="muted">
@@ -1521,7 +1581,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         2. 在电脑端静读点顶栏「<b>云同步 → 复制手机配对码</b>」，粘贴到下方即可永久绑定（无需反复登录）：
       </p>
       <div class="cloud-pair-row">
-        <input id="bannerPairInput" class="inp" type="password" placeholder="粘贴 JDP1. 开头的手机配对码…" autocomplete="off"/>
+        <input id="bannerPairInput" class="inp" type="text" placeholder="粘贴 JDP1. 开头的手机配对码…" autocomplete="off" autocapitalize="off" spellcheck="false"/>
         <button class="btn" id="bannerPairBtn">立即连接</button>
       </div>
       <div style="margin-top:.6em">

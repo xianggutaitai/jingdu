@@ -733,3 +733,7 @@ html[data-cloud-standalone="1"] .card .del,
 html[data-cloud-standalone="1"] .card .more{
   display:none !important;
 }
+
+html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
+  display:none !important;
+}
