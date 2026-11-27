@@ -554,8 +554,9 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return r.json();
   }
 
-  async function driveDownloadBinary(fileId, expectedBytes, onProgress) {
-    const r = await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`, {}, true, 120000);
+  async function driveDownloadBinary(fileId, expectedBytes, onProgress, signal) {
+    const opts = signal ? { signal } : {};
+    const r = await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`, opts, true, 120000);
     if (!r.ok) throw new Error('下载离线书包失败 HTTP ' + r.status);
     const total = Number(r.headers.get('Content-Length') || expectedBytes || 0);
     if (!r.body || !onProgress) return r.arrayBuffer();
@@ -563,6 +564,10 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     const chunks = [];
     let loaded = 0;
     while (true) {
+      if (signal?.aborted) {
+        try { reader.cancel(); } catch { }
+        throw new DOMException('已取消下载', 'AbortError');
+      }
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value);
@@ -888,13 +893,17 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       throw new Error('云端尚未同步这本书，请先在电脑端静读完成上传');
     }
 
+    const dlAc = new AbortController();
     if (showModalProgress && typeof modal === 'function') {
       modal('正在缓存整书到手机', `
-        <p style="margin-top:0">首次打开《<b>${esc(meta.title)}</b>》，正在从 Google 云盘整本下载离线包：</p>
+        <p style="margin-top:0">首次打开《<b>${esc(meta.title)}</b>》，正在下载离线包：</p>
         <div class="cloud-prog-bar"><i id="dlBookBar" style="width:2%"></i></div>
-        <p class="muted" id="dlBookStat" style="font-size:.88em;margin-bottom:0">连接云盘中（总大小 ${fmtMB(meta.bundleSize)}）…</p>
-        <p class="muted" style="font-size:.82em;margin-top:.5em">下载完成后将永久缓存在本机，坐地铁、飞行模式断网也能秒开和划线。</p>
+        <p class="muted" id="dlBookStat" style="font-size:.88em;margin-bottom:0">连接云盘中（共 ${fmtMB(meta.bundleSize)}）…</p>
+        <p class="muted" style="font-size:.82em;margin:.45em 0 .9em">下载一次永久离线缓存在手机本机，断网也能秒开与划线。</p>
+        <div style="text-align:right"><button type="button" class="btn tiny ghost" id="dlCancelBtn">取消返回</button></div>
       `);
+      const cancelBtn = document.getElementById('dlCancelBtn');
+      if (cancelBtn) cancelBtn.onclick = () => { dlAc.abort(); closeModal(); };
     }
 
     try {
@@ -905,7 +914,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         const pct = Math.min(99, Math.max(3, Math.round(loaded / tot * 100)));
         if (bar) bar.style.width = pct + '%';
         if (stat) stat.textContent = `已下载 ${fmtMB(loaded)} / ${fmtMB(tot)}（${pct}%）…`;
-      });
+      }, dlAc.signal);
       const stat = document.getElementById('dlBookStat');
       if (stat) stat.textContent = '正在解压章节与高清插图到手机闪存…';
       await unpackBookBundle(bid, buf, meta.bundleHash);
@@ -1422,6 +1431,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     const cacheKey = `${bid}/${tail}`;
     if (blobUrlCache.has(cacheKey)) {
       img.src = blobUrlCache.get(cacheKey);
+      img.classList.add('ready');
       return;
     }
     let rec = null;
@@ -1435,6 +1445,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       const objUrl = URL.createObjectURL(rec.blob);
       blobUrlCache.set(cacheKey, objUrl);
       img.src = objUrl;
+      img.classList.add('ready');
     }
   }
 
@@ -1974,6 +1985,12 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
   window.openCloudSyncModal = () => {
     if (IS_CLOUD_STANDALONE) openStandaloneCloudModal();
     else openPcCloudModal();
+  };
+  window.hydrateAllBookImages = hydrateAllBookImages;
+  window.triggerMobilePullSync = async () => {
+    if (IS_CLOUD_STANDALONE) return syncStandaloneWithDrive({ silent: false });
+    if (typeof loadLibrary === 'function') await loadLibrary();
+    return { ok: true };
   };
 
   async function bootCloudUI() {

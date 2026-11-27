@@ -23,6 +23,7 @@
 
 <!-- ══════════════════════════ 书库 ══════════════════════════ -->
 <section id="library">
+  <div id="pullRefreshHint" class="pull-hint" hidden>↓ 下拉同步云端书架与进度</div>
   <header class="lib-head">
     <div class="lib-title">静读</div>
     <div class="lib-tools">
@@ -35,6 +36,8 @@
       <button id="btnImport" class="btn">＋ 导入</button>
     </div>
   </header>
+
+  <div id="continueReading" class="continue-card" hidden></div>
 
   <div class="lib-filter">
     <button id="btnPick" class="btn ghost tiny">选择</button>
@@ -135,6 +138,40 @@
     <span id="stChap"></span>
     <span id="stPct"></span>
   </div>
+
+  <!-- 手机端大拇指底部操控栏（窄屏下呼出菜单时展示，桌面端隐藏） -->
+  <nav id="mobileBar" class="mobile-bar" aria-label="阅读快捷菜单">
+    <div class="mb-scrub">
+      <button type="button" class="mb-chbtn" id="mbPrevCh">上一节</button>
+      <div class="mb-slider-wrap">
+        <input type="range" id="mbChRange" min="0" max="0" value="0" step="1" aria-label="章节跳转"/>
+        <div class="mb-chlabel" id="mbChLabel"></div>
+      </div>
+      <button type="button" class="mb-chbtn" id="mbNextCh">下一节</button>
+    </div>
+    <div class="mb-tabs">
+      <button type="button" class="mb-tab" id="mbToc">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h11"/></svg>
+        <span>目录</span>
+      </button>
+      <button type="button" class="mb-tab" id="mbNotes">
+        <svg viewBox="0 0 24 24"><path d="M4 19.5L5 15 16.5 3.5a2.1 2.1 0 013 3L8 18l-4 1.5z"/><path d="M14.5 5.5l3 3"/></svg>
+        <span>笔记</span>
+      </button>
+      <button type="button" class="mb-tab" id="mbMark">
+        <svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/></svg>
+        <span>书签</span>
+      </button>
+      <button type="button" class="mb-tab" id="mbNight">
+        <svg viewBox="0 0 24 24"><path d="M20.5 14.5A8.5 8.5 0 019.5 3.5a8.5 8.5 0 1011 11z"/></svg>
+        <span id="mbNightLabel">夜间</span>
+      </button>
+      <button type="button" class="mb-tab" id="mbType">
+        <strong class="mb-aa">Aa</strong>
+        <span>排版</span>
+      </button>
+    </div>
+  </nav>
 
   <button id="btnBackJump" class="backjump" hidden title="回到跳转前的位置 (Backspace)">↩ 返回</button>
   <button id="btnForwardJump" class="backjump" hidden title="前往刚才返回的位置">前进 ↪</button>
@@ -267,7 +304,8 @@
     <div class="ctl" data-k="ui"><label>界面缩放</label><input type="range" min="0.8" max="2" step="0.05"/><output></output></div>
     <div class="ctl" data-k="imgw"><label>插图最大宽</label><input type="range" min="20" max="100" step="5"/><output></output></div>
     <div class="ctl" data-k="overlap"><label>翻页重叠</label><input type="range" min="0" max="6" step="1"/><output></output></div>
-    <div class="note-line">空格 / PageDown 翻一屏时，会重复上一屏最后几行，避免丢行。</div>
+    <label class="chk mobile-only-chk" id="tapPageRow" style="margin-top:.45em"><input type="checkbox" id="optTapPage" checked/> 轻点屏幕上下区翻页（点中间呼出菜单）</label>
+    <div class="note-line">空格 / 轻点翻一屏时，会重复上一屏最后几行，避免丢行。</div>
 
     <div class="dr-foot">
       <button class="btn ghost tiny" id="btnShortcuts">快捷键一览</button>
@@ -439,5 +477,6 @@
 <script src="./web/navigation.js"></script>
 <script src="./web/import-preview.js"></script>
 <script src="./web/app.js"></script>
+<script src="./web/mobile-ux.js"></script>
 </body>
 </html>

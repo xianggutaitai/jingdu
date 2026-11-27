@@ -975,14 +975,7 @@ function showSelTool(range) {
   t.style.left = x + 'px'; t.style.top = y + 'px';
 }
 
-/* 手机上没有"鼠标移到顶部"这个动作，点一下屏幕顶部一条带就把顶栏叫回来 */
-if (IS_TOUCH) {
-  document.addEventListener('touchend', e => {
-    if (H.dataset.view !== 'reader' || anyPanelOpen()) return;
-    const y = (e.changedTouches[0] || {}).clientY || 0;
-    if (y < innerHeight * 0.12) showChrome();
-  }, { passive: true });
-}
+/* 触屏手势已统一由 mobile-ux.js 处理（轻点中央呼出菜单、轻点上下区翻页、左缘右滑返回） */
 
 $$('#selTool .dot').forEach(b => b.onclick = () => addNote(b.dataset.c, ''));
 $$('#selTool button[data-act]').forEach(b => b.onclick = async () => {
@@ -1403,7 +1396,7 @@ $('#scrim').onclick = closePanels;
 /* 点正文（或书库空白处）就把展开的面板收起来。
    用 pointerdown 记住按下的位置：拖排版滑杆时手指经常松在面板外边，
    那不该算成"点了正文"，否则调字号会一调一收。 */
-const PANEL_SAFE = '.drawer,#topbar,#selTool,#notePop,#modal,#shareCard,.lib-tools,#scrim,#statusbar';
+const PANEL_SAFE = '.drawer,#topbar,#mobileBar,#selTool,#notePop,#modal,#shareCard,.lib-tools,#scrim,#statusbar';
 let downInPanel = false;
 document.addEventListener('pointerdown', e => {
   downInPanel = !!(e.target.closest && e.target.closest(PANEL_SAFE));
@@ -1978,7 +1971,7 @@ function renderBookCard(b) {
                      txt: 'TXT', md: 'MD', html: 'HTML' }[b.kind] || (b.kind || '').toUpperCase();
   const apiBookPrefix = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) ? './api/book/' : '/api/book/';
   const cov = b.cover
-    ? `<img src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt="" loading="lazy" decoding="async"/>`
+    ? `<div class="fallback">${esc(b.title).slice(0, 26)}</div><img class="cov-img" src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt="" loading="lazy" decoding="async" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`
     : `<div class="fallback">${esc(b.title).slice(0, 30)}</div>`;
   const offlineBadge = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE && b.cached)
     ? `<span class="tag-offline" title="已缓存到本机，断网可读">离线</span>` : '';
@@ -2043,6 +2036,7 @@ function appendMoreBooks() {
   updateLibraryLoader();
   rememberLibraryView();
   if (picking) refreshPickBar();
+  if (typeof window.onJingduLibraryRendered === 'function') window.onJingduLibraryRendered();
 }
 
 $('#grid').onclick = e => {
@@ -2098,6 +2092,7 @@ function renderLibrary() {
   updateLibraryLoader();
   rememberLibraryView();
   if (picking) refreshPickBar();
+  if (typeof window.onJingduLibraryRendered === 'function') window.onJingduLibraryRendered();
 }
 
 /* 书的小菜单：改名 / 重新关联源文件 */

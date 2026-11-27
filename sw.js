@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-8263c55897';
+const SHELL_CACHE = 'jingdu-shell-d2997b8711';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -29,7 +29,8 @@ const SHELL_ASSETS = [
   './web/backups.js',
   './web/navigation.js',
   './web/import-preview.js',
-  './web/app.js'
+  './web/app.js',
+  './web/mobile-ux.js'
 ];
 
 let dbPromise = null;
