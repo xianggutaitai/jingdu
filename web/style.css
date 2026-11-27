@@ -37,7 +37,12 @@ html[data-theme="night"],html[data-theme="black"]{ --hl-y:#8a731f80; --hl-g:#2f6
 /* 必须写在前面：下面 .drawer / .modal / .seltool 都设了 display:flex，
    作者样式会盖掉 hidden 属性自带的 display:none，不加这条所有面板会一直挂着。 */
 [hidden]{ display:none !important }
-html,body{ margin:0; padding:0 }
+html,body{
+  margin:0; padding:0;
+  max-width:100%;
+  overflow-x:clip;
+  overscroll-behavior-x:none;
+}
 body{
   background:var(--bg); color:var(--fg);
   font-family:var(--sans);
@@ -754,6 +759,44 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
 #scrim.transparent-scrim{ background:transparent }
 
 /* ══════════════ 手机端窄屏（≤760px）静雅书卷美学布局 ══════════════ */
+@media (hover:none), (max-width:760px){
+  /* 锁死 iOS 网页双击放大与横向漂移晃动，让阅读面像原生纵向滚轴一样稳固 */
+  html,body{
+    touch-action:manipulation;
+    overflow-x:clip;
+    overscroll-behavior-x:none;
+  }
+  button,a,input,select,textarea,label,summary,[role="button"]{
+    touch-action:manipulation;
+    -webkit-tap-highlight-color:transparent;
+  }
+  #library,#reader,#page,#doc,article.chap{
+    width:100%;
+    max-width:100%;
+    overflow-x:clip;
+    overscroll-behavior-x:none;
+  }
+  /* 正文段落与标题严格锁定单轴纵向滚动（pan-y），斜向划动绝不左右乱晃 */
+  #page{ touch-action:pan-y }
+  #doc > article.chap > :not(table):not(pre){
+    touch-action:pan-y;
+    max-width:100%;
+    overflow-wrap:anywhere;
+  }
+  #doc svg,#doc canvas,#doc video,#doc iframe{
+    max-width:100% !important;
+    height:auto;
+  }
+  /* 宽表格与代码块仅在自身盒子内允许横向滑动，绝不带动整页晃动 */
+  #doc table,#doc pre{
+    max-width:100%;
+    overflow-x:auto;
+    touch-action:pan-x pan-y;
+    overscroll-behavior-x:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+}
+
 @media (max-width:760px){
   .mobile-only-chk{ display:inline-flex }
 

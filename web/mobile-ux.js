@@ -286,7 +286,52 @@
     }, { passive: true });
   }
 
-  /* ── 5. 单手触屏阅读手势：轻点中央呼出菜单 + 轻点上下/左右翻屏 + 左缘右滑返回 ── */
+  /* ── 5. iOS 视口防双击放大、防双指误触缩放与防横向漂移锁 ── */
+  function initIosViewportLock() {
+    const inLightbox = el => !!(el && el.closest && el.closest('#lightbox'));
+
+    // 拦截 iOS WebKit 专有手势缩放（保留点开大图 #lightbox 时的看图缩放）
+    for (const evName of ['gesturestart', 'gesturechange', 'gestureend']) {
+      document.addEventListener(evName, e => {
+        if (!inLightbox(e.target)) e.preventDefault();
+      }, { passive: false });
+    }
+
+    // 拦截阅读/书架界面的多指捏合缩放与双击智能放大（Smart Zoom）
+    document.addEventListener('touchmove', e => {
+      if (e.touches && e.touches.length > 1 && !inLightbox(e.target)) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    document.addEventListener('dblclick', e => {
+      if (!inLightbox(e.target)) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    // 拦截书架等非阅读正文空白处的快速双击触发 iOS Safari 智能放大
+    let lastGlobalTapAt = 0;
+    document.addEventListener('touchend', e => {
+      if (!e.changedTouches || e.changedTouches.length !== 1 || inLightbox(e.target)) return;
+      if (H.dataset.view === 'reader') return; // 阅读页已在翻页手势中精细处理
+      const hitCtrl = e.target?.closest?.('a, button, input, select, textarea, label, .card');
+      const now = Date.now();
+      if (!hitCtrl && now - lastGlobalTapAt < 340 && e.cancelable) {
+        e.preventDefault();
+      }
+      lastGlobalTapAt = now;
+    }, { passive: false });
+
+    // 兜底自愈：一旦任何极端排版或系统弹框引起横向偏移，立即归零锁回纵轴
+    const clampScrollX = () => {
+      if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
+    };
+    window.addEventListener('scroll', clampScrollX, { passive: true });
+    window.addEventListener('resize', clampScrollX, { passive: true });
+  }
+
+  /* ── 6. 单手触屏阅读手势：轻点中央呼出菜单 + 轻点上下/左右翻屏 + 左缘右滑返回 ── */
   let tapPageOn = true;
   try {
     const saved = localStorage.getItem(TAP_PREF_KEY);
@@ -305,6 +350,10 @@
     }
 
     let tStart = null;
+    let lastPlainTapTime = 0;
+    let tapAnimUntil = 0;
+    let tapTargetY = 0;
+
     document.addEventListener('touchstart', e => {
       if (e.touches.length !== 1) { tStart = null; return; }
       const t = e.touches[0];
@@ -313,6 +362,7 @@
         y: t.clientY,
         time: Date.now(),
         scrollY: window.scrollY,
+        duringTapAnim: Date.now() < tapAnimUntil,
         hadSel: !!(window.getSelection()?.toString() || '').trim(),
         target: e.target
       };
@@ -329,23 +379,31 @@
       const t = e.changedTouches[0];
       const dx = t.clientX - start.x;
       const dy = t.clientY - start.y;
-      const dt = Date.now() - start.time;
+      const now = Date.now();
+      const dt = now - start.time;
 
       // iOS 屏幕最左边缘向右轻滑返回书架
-      if (start.x <= 22 && dx >= 78 && Math.abs(dy) < 44 && dt < 500 && !anyPanelOpen()) {
+      if (start.x <= 20 && dx >= 78 && Math.abs(dy) < 40 && dt < 500 && !anyPanelOpen()) {
         toLibrary();
         return;
       }
 
       if (anyPanelOpen() || !$('#notePop').hidden || !$('#selTool').hidden) return;
-      if (dt > 290 || Math.hypot(dx, dy) > 12 || Math.abs(window.scrollY - start.scrollY) > 8) return;
+      const scrollMoved = Math.abs(window.scrollY - start.scrollY);
+      if (dt > 290 || Math.hypot(dx, dy) > 12 || (!start.duringTapAnim && scrollMoved > 8)) return;
       const nowSel = (window.getSelection()?.toString() || '').trim();
       if (start.hadSel || nowSel) return;
 
       const hitInteractive = start.target?.closest?.(
-        'a, button, input, select, textarea, label, mark.hl, img, #topbar, #mobileBar, #statusbar, .backjump, .cloud-jump-bar, .drawer'
+        'a, button, input, select, textarea, label, mark.hl, img, table, pre, #topbar, #mobileBar, #statusbar, .backjump, .cloud-jump-bar, .drawer'
       );
       if (hitInteractive) return;
+
+      // 快速连续轻点正文空白/段落时（如连点两下快速翻两页），阻止 iOS Safari 触发双击智能放大
+      if (now - lastPlainTapTime < 360 && e.cancelable) {
+        e.preventDefault();
+      }
+      lastPlainTapTime = now;
 
       if (H.dataset.chrome === '1') {
         clearTimeout(chromeT);
@@ -370,8 +428,12 @@
 
       const step = Math.max(160, vh - 56 - (S.overlap || 2) * (S.fs || 20) * (S.lh || 1.8));
       const goNext = (t.clientY > vh * 0.70) || (t.clientX > vw * 0.80);
-      window.scrollBy({ top: goNext ? step : -step, behavior: 'smooth' });
-    }, { passive: true });
+      const baseScroll = now < tapAnimUntil ? tapTargetY : window.scrollY;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - vh);
+      tapTargetY = Math.max(0, Math.min(maxScroll, baseScroll + (goNext ? step : -step)));
+      tapAnimUntil = now + 340;
+      window.scrollTo({ top: tapTargetY, behavior: 'smooth' });
+    }, { passive: false });
   }
 
   /* ── 6. iOS 底部抽屉下滑关闭 + 书架顶部下拉刷新同步 ── */
@@ -442,6 +504,7 @@
   }
 
   /* ── 启动初始化 ── */
+  initIosViewportLock();
   initMobileMargins();
   syncThemeMetaAndNightBtn();
   initMobileBottomBar();
