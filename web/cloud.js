@@ -398,10 +398,64 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return lines;
   }
 
-  /* ══════════════════════ 手机独立端：Google Drive 直连与状态库 ══════════════════════ */
+  /* ══════════════════════ 手机独立端：Google Drive 直连与状态库 ══════════════════════
+   * 阅读版式隔离原则：字体、字号、行距、段距、左右边距、字重、对齐、纸色主题、界面缩放等
+   * 所有阅读版式（全局 settings 与单书 preferences[bid].reading）均严格本机独立存储，
+   * 绝不上传至 Google 云盘，也绝不从云盘拉取覆盖，避免电脑大屏与手机窄屏互相干扰。
+   */
+  const MOBILE_ISOLATION_KEY = 'jingdu.mobile.typographyIsolated.v1';
+  const MOBILE_DEFAULT_SETTINGS = {
+    fs: 19, lh: 1.85, ps: 1, padL: 5.5, padR: 5.5,
+    weight: 400, track: 0, align: 'left',
+    font: 'sans', theme: 'paper', bg: '', fg: '',
+    ui: 1, imgw: 92, overlap: 2
+  };
+
+  function isDesktopContaminatedTypography(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    return obj.font === 'yahei' || Number(obj.fs) >= 32 || Number(obj.padL) >= 20 || Number(obj.padR) >= 20;
+  }
+
+  // 在 app.js 读取 localStorage 之前同步清理历史同步残留的电脑端大屏字号/边距
+  if (IS_CLOUD_STANDALONE) {
+    try {
+      if (!localStorage.getItem(MOBILE_ISOLATION_KEY)) {
+        const rawGlobal = JSON.parse(localStorage.getItem('jingdu.settings') || 'null');
+        if (rawGlobal && isDesktopContaminatedTypography(rawGlobal)) {
+          const cleanMobile = { ...MOBILE_DEFAULT_SETTINGS };
+          if (rawGlobal.theme && rawGlobal.theme !== 'custom') cleanMobile.theme = rawGlobal.theme;
+          localStorage.setItem('jingdu.settings', JSON.stringify(cleanMobile));
+        } else if (!rawGlobal) {
+          localStorage.setItem('jingdu.settings', JSON.stringify(MOBILE_DEFAULT_SETTINGS));
+        }
+        const toRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('jingdu.book-settings.')) {
+            try {
+              const bs = JSON.parse(localStorage.getItem(k) || 'null');
+              if (isDesktopContaminatedTypography(bs)) toRemove.push(k);
+            } catch { }
+          }
+        }
+        toRemove.forEach(k => localStorage.removeItem(k));
+        localStorage.setItem(MOBILE_ISOLATION_KEY, '1');
+      }
+    } catch { }
+  }
+
+  function sanitizePinPref(p) {
+    if (!p || typeof p !== 'object' || !('pinned' in p)) return null;
+    const out = { pinned: !!p.pinned, _mt: normMs(p._mt || p.pinnedAt) };
+    if (out.pinned && p.pinnedAt) out.pinnedAt = normSec(p.pinnedAt);
+    return out;
+  }
+
   const cloudRuntime = {
     auth: null,
-    state: null,          // 本地持久化的云端总状态快照
+    state: null,          // 本地持久化的云端总状态快照（不含任何阅读版式）
+    deviceSettings: null, // 仅保存在手机本机的全局默认版式
+    deviceBookReading: null, // 仅保存在手机本机的单书独立版式 { [bid]: readingObj }
     cachedBookSet: new Set(),
     dirtyState: false,
     dirtyNotes: new Set(),
@@ -611,9 +665,36 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       covers: {},
       progress: {},
       preferences: {},
-      settings: {},
       notesIndex: {}
     };
+    // 剥离早期版本在 state 中残留的阅读版式字段，确保只保留置顶状态
+    delete cloudRuntime.state.settings;
+    if (cloudRuntime.state.preferences && typeof cloudRuntime.state.preferences === 'object') {
+      const cleanPrefs = {};
+      for (const [bid, pf] of Object.entries(cloudRuntime.state.preferences)) {
+        const sp = sanitizePinPref(pf);
+        if (sp) cleanPrefs[bid] = sp;
+      }
+      cloudRuntime.state.preferences = cleanPrefs;
+    } else {
+      cloudRuntime.state.preferences = {};
+    }
+
+    let devSet = await idbGet('kv', 'deviceSettings').catch(() => null);
+    if (!devSet || isDesktopContaminatedTypography(devSet)) {
+      let fromLs = null;
+      try { fromLs = JSON.parse(localStorage.getItem('jingdu.settings') || 'null'); } catch { }
+      devSet = (fromLs && !isDesktopContaminatedTypography(fromLs))
+        ? { ...MOBILE_DEFAULT_SETTINGS, ...fromLs }
+        : { ...MOBILE_DEFAULT_SETTINGS };
+      await idbSet('kv', 'deviceSettings', devSet).catch(() => {});
+    }
+    cloudRuntime.deviceSettings = devSet;
+
+    let devBookReading = await idbGet('kv', 'deviceBookReading').catch(() => null);
+    if (!devBookReading || typeof devBookReading !== 'object') devBookReading = {};
+    cloudRuntime.deviceBookReading = devBookReading;
+
     const dirtyMeta = await idbGet('kv', 'dirtyMeta').catch(() => null);
     if (dirtyMeta) {
       cloudRuntime.dirtyState = !!dirtyMeta.dirtyState;
@@ -699,39 +780,29 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       }
       st.progress = mergedProg;
 
-      // 3. 合并单书置顶与排版偏好（按 _mt 毫秒时间戳）
+      // 3. 仅合并单书置顶状态（pinned / pinnedAt），阅读排版（reading）与全局版式（settings）严格双端独立
       const rPref = remoteState.preferences || {};
       const lPref = st.preferences || {};
       const mergedPref = {};
       for (const bid of new Set([...Object.keys(lPref), ...Object.keys(rPref)])) {
-        const lp = lPref[bid], rp = rPref[bid];
+        const lp = sanitizePinPref(lPref[bid]);
+        const rp = sanitizePinPref(rPref[bid]);
         if (lp && rp) {
-          const lmt = normMs(lp._mt || lp.pinnedAt), rmt = normMs(rp._mt || rp.pinnedAt);
-          if (lmt > rmt) { mergedPref[bid] = { ...lp, _mt: lmt }; needPushState = true; }
-          else { mergedPref[bid] = { ...rp, _mt: rmt }; }
+          if (lp._mt > rp._mt) {
+            mergedPref[bid] = lp;
+            if (lp.pinned !== rp.pinned) needPushState = true;
+          } else {
+            mergedPref[bid] = rp;
+          }
         } else if (lp) {
-          mergedPref[bid] = { ...lp, _mt: normMs(lp._mt || Date.now()) };
+          mergedPref[bid] = { ...lp, _mt: lp._mt || Date.now() };
           needPushState = true;
         } else if (rp) {
-          mergedPref[bid] = { ...rp, _mt: normMs(rp._mt || Date.now()) };
+          mergedPref[bid] = { ...rp, _mt: rp._mt || Date.now() };
         }
       }
       st.preferences = mergedPref;
-
-      // 4. 合并全局默认排版
-      const lSet = st.settings || {}, rSet = remoteState.settings || {};
-      if (Object.keys(rSet).length || Object.keys(lSet).length) {
-        const lmt = normMs(lSet._mt), rmt = normMs(rSet._mt);
-        if (lmt > rmt) { needPushState = true; }
-        else if (rmt > lmt) {
-          st.settings = { ...rSet };
-          try {
-            const cleanS = { ...rSet };
-            delete cleanS._mt;
-            localStorage.setItem('jingdu.settings', JSON.stringify(cleanS));
-          } catch { }
-        }
-      }
+      delete st.settings;
 
       st.notesIndex = { ...(remoteState.notesIndex || {}), ...(st.notesIndex || {}) };
       for (const k of Object.keys(remoteState.notesIndex || {})) {
@@ -786,19 +857,17 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       }
       st.notesIndex = rNotesIdx;
 
-      // 6. 若手机端有进度/笔记/偏好变更，写回云端 state.json
+      // 6. 若手机端有进度/笔记/置顶变更，写回云端 state.json（严禁写入任何阅读版式 settings / reading）
       if (needPushState && (st.books.length || remoteStateFile)) {
         cloudRuntime.phase = '正在写回阅读进度…';
         updateCloudHeaderBadge();
         const nextState = {
-          ...remoteState,
           version: 1,
           updatedAt: Date.now(),
           books: st.books,
           covers: st.covers,
           progress: st.progress,
           preferences: st.preferences,
-          settings: st.settings,
           notesIndex: st.notesIndex
         };
         await driveUploadJson(auth.fid, 'state.json', nextState, remoteStateFile?.id);
@@ -1132,15 +1201,15 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     if (parts.length === 1 && parts[0] === 'settings') {
       await ensureLocalStateLoaded();
       if (method === 'GET') {
-        const s = { ...(cloudRuntime.state.settings || {}) };
+        const s = { ...MOBILE_DEFAULT_SETTINGS, ...(cloudRuntime.deviceSettings || {}) };
         delete s._mt;
         return jsonResponse(s);
       }
       const incoming = await parseBody();
-      cloudRuntime.state.settings = { ...incoming, _mt: Date.now() };
-      cloudRuntime.dirtyState = true;
-      await persistLocalState();
-      scheduleCloudSync(2500);
+      const clean = { ...MOBILE_DEFAULT_SETTINGS, ...(incoming || {}) };
+      delete clean._mt;
+      cloudRuntime.deviceSettings = clean;
+      await idbSet('kv', 'deviceSettings', clean).catch(() => {});
       return jsonResponse({ ok: true });
     }
 
@@ -1303,7 +1372,9 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         }
         notesObj = notesObj || { items: [], deleted: [] };
         notesObj.contentRevision = bCopy.contentRevision || 0;
-        const preferences = cloudRuntime.state.preferences[bid] || {};
+        const pinPref = sanitizePinPref(cloudRuntime.state.preferences[bid]) || {};
+        const localReading = cloudRuntime.deviceBookReading?.[bid];
+        const preferences = localReading ? { ...pinPref, reading: localReading } : { ...pinPref };
         return jsonResponse({ book: bCopy, progress, notes: notesObj, preferences, simp: actualSimp });
       }
 
@@ -1370,22 +1441,28 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
       if (method === 'POST' && rest[0] === 'preferences') {
         const d = await parseBody();
-        const cur = cloudRuntime.state.preferences[bid] || {};
         if ('reading' in d) {
-          if (d.reading === null) delete cur.reading;
-          else cur.reading = d.reading;
+          if (!cloudRuntime.deviceBookReading) cloudRuntime.deviceBookReading = {};
+          if (d.reading === null) delete cloudRuntime.deviceBookReading[bid];
+          else cloudRuntime.deviceBookReading[bid] = d.reading;
+          await idbSet('kv', 'deviceBookReading', cloudRuntime.deviceBookReading).catch(() => {});
         }
         if ('pinned' in d) {
+          const cur = sanitizePinPref(cloudRuntime.state.preferences[bid]) || {};
           cur.pinned = !!d.pinned;
           if (cur.pinned) cur.pinnedAt = Date.now() / 1000;
           else delete cur.pinnedAt;
+          cur._mt = Date.now();
+          cloudRuntime.state.preferences[bid] = cur;
+          cloudRuntime.dirtyState = true;
+          await persistLocalState();
+          scheduleCloudSync(2500);
         }
-        cur._mt = Date.now();
-        cloudRuntime.state.preferences[bid] = cur;
-        cloudRuntime.dirtyState = true;
-        await persistLocalState();
-        scheduleCloudSync(2500);
-        return jsonResponse(cur);
+        const outPref = { ...(sanitizePinPref(cloudRuntime.state.preferences[bid]) || {}) };
+        if (cloudRuntime.deviceBookReading?.[bid]) {
+          outPref.reading = cloudRuntime.deviceBookReading[bid];
+        }
+        return jsonResponse(outPref);
       }
 
       if (method === 'GET' && rest[0] === 'search') {

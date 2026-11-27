@@ -22,12 +22,12 @@
   const DAY_THEME_KEY = 'jingdu.mobile.dayTheme';
   const MOBILE_PAD_DEF_KEY = 'jingdu.mobile.pad.default';
   const MOBILE_PAD_BOOK_PREFIX = 'jingdu.mobile.pad.book.';
-  const MOBILE_PRESET_PADS = {
-    comfort: 5.5,
-    large: 5.0,
-    xl: 4.0,
-    xxl: 3.0,
-    reset: 5.5
+  const MOBILE_PRESETS = {
+    comfort: { fs: 19, lh: 1.85, ps: 1.0, weight: 400, track: 0, padL: 5.5, padR: 5.5 },
+    large:   { fs: 22, lh: 1.9,  ps: 1.05, weight: 400, track: 0.01, padL: 5.0, padR: 5.0 },
+    xl:      { fs: 26, lh: 1.95, ps: 1.1,  weight: 500, track: 0.01, padL: 4.5, padR: 4.5 },
+    xxl:     { fs: 30, lh: 2.0,  ps: 1.15, weight: 500, track: 0.02, padL: 3.5, padR: 3.5 },
+    reset:   { fs: 19, lh: 1.85, ps: 1.0, weight: 400, track: 0, align: 'left', font: 'sans', theme: 'paper', bg: '', fg: '', ui: 1, imgw: 92, overlap: 2, padL: 5.5, padR: 5.5 }
   };
 
   const isNarrow = () => window.innerWidth <= 760;
@@ -100,15 +100,15 @@
       });
     }
 
-    // 在手机上点「舒适 / 大字 / 特大 / 超大 / 恢复默认」预设时，将边距映射为适合窄屏的比例而非桌面的 22%
+    // 在手机上点「舒适 / 大字 / 特大 / 超大 / 恢复默认」预设时，套用适合手机窄屏的字号与边距，不套用电脑端 52px/22%
     document.querySelectorAll('.preset[data-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
         if (!isNarrow()) return;
-        const p = MOBILE_PRESET_PADS[btn.dataset.preset] ?? 5.5;
-        S.padL = p;
-        S.padR = p;
-        saveMobilePad(book?.id, p, p);
+        const mp = MOBILE_PRESETS[btn.dataset.preset] || MOBILE_PRESETS.comfort;
+        Object.assign(S, mp);
+        saveMobilePad(book?.id, mp.padL, mp.padR);
         applySettings();
+        saveSettings();
         queueRestore();
       });
     });
