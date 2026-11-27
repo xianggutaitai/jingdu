@@ -6,6 +6,10 @@ let libraryViewState = {};
 const libraryBatchSize = 48;
 let libraryShownCount = libraryBatchSize;
 
+function isMobileUnifiedTypography() {
+  return (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) || window.innerWidth <= 760;
+}
+
 function localBookSettings(bid) {
   try { return JSON.parse(localStorage.getItem('jingdu.book-settings.' + bid) || 'null'); }
   catch { return null; }
@@ -13,6 +17,18 @@ function localBookSettings(bid) {
 
 function applyBookSettings(preferences) {
   defaultReadingSettings ||= { ...S };
+  if (isMobileUnifiedTypography()) {
+    let globalLocal = null;
+    try { globalLocal = JSON.parse(localStorage.getItem('jingdu.settings') || 'null'); } catch {}
+    defaultReadingSettings = { ...DEF, ...defaultReadingSettings, ...(globalLocal || {}) };
+    S = { ...defaultReadingSettings };
+    typeHistory = [];
+    keepAnchor = null;
+    clearTimeout(queueRestore._t);
+    applySettings();
+    $('#typeScope').textContent = '所有书统一使用此排版';
+    return;
+  }
   const custom = localBookSettings(book.id) || preferences?.reading;
   S = { ...DEF, ...defaultReadingSettings, ...(custom || {}) };
   typeHistory = [];
@@ -24,7 +40,8 @@ function applyBookSettings(preferences) {
 
 function saveSettings() {
   const settings = { ...S };
-  const bid = book?.id;
+  const unifiedMobile = isMobileUnifiedTypography();
+  const bid = unifiedMobile ? null : book?.id;
   try {
     localStorage.setItem(bid ? 'jingdu.book-settings.' + bid : 'jingdu.settings', JSON.stringify(settings));
   } catch { toast('浏览器暂时无法记住排版，正在保存到书库'); }

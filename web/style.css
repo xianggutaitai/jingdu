@@ -1014,10 +1014,11 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   }
   #doc > article.chap:first-child > :first-child{ margin-top:.35em }
 
-  /* 排版面板精简：收掉冗长说明文字，让字号、边距、纸色一屏尽收大拇指下 */
+  /* 排版面板精简：手机端所有书统一共享一套排版，收掉单书切换按钮与冗长说明文字 */
   #panelType .dr-foot,
   #panelType .note-line,
-  #panelType #typeScope{
+  #panelType #typeScope,
+  #panelType .dr-actions:has(#typeUseDefault){
     display:none !important;
   }
   #panelType h4{ margin:1.05em 0 .4em }

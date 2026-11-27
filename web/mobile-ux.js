@@ -18,10 +18,11 @@
     black: '#000000'
   };
 
-  const TAP_PREF_KEY = 'jingdu.mobile.tapPage';
+  const TAP_PREF_KEY = 'jingdu.mobile.tapPage.v2';
   const DAY_THEME_KEY = 'jingdu.mobile.dayTheme';
   const MOBILE_PAD_DEF_KEY = 'jingdu.mobile.pad.default';
   const MOBILE_PAD_BOOK_PREFIX = 'jingdu.mobile.pad.book.';
+  const MOBILE_GLOBAL_MIGRATED_KEY = 'jingdu.mobile.globalTypeMigrated.v1';
   const MOBILE_PRESETS = {
     comfort: { fs: 19, lh: 1.85, ps: 1.0, weight: 400, track: 0, padL: 5.5, padR: 5.5 },
     large:   { fs: 22, lh: 1.9,  ps: 1.05, weight: 400, track: 0.01, padL: 5.0, padR: 5.0 },
@@ -32,24 +33,61 @@
 
   const isNarrow = () => window.innerWidth <= 760;
 
-  /* ── 1. 手机端独立左右边距管理（解决窄屏封顶锁死滑杆问题，同时不污染电脑大屏边距） ── */
-  function readMobilePad(bid) {
+  // 一次性迁移：将手机上之前在单本书里调过的排版提升为手机全局排版，并清空所有单书独立排版残留
+  if ((typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) || isNarrow()) {
     try {
-      if (bid) {
-        const bp = JSON.parse(localStorage.getItem(MOBILE_PAD_BOOK_PREFIX + bid) || 'null');
-        if (bp && Number.isFinite(bp.padL) && Number.isFinite(bp.padR)) return bp;
+      if (!localStorage.getItem(MOBILE_GLOBAL_MIGRATED_KEY)) {
+        let promotedBookSet = null;
+        let promotedBookPad = null;
+        const removeKeys = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (k.startsWith('jingdu.book-settings.')) {
+            try {
+              const bs = JSON.parse(localStorage.getItem(k) || 'null');
+              if (bs && Number(bs.fs) < 34 && bs.font !== 'yahei') promotedBookSet = bs;
+            } catch { }
+            removeKeys.push(k);
+          } else if (k.startsWith(MOBILE_PAD_BOOK_PREFIX)) {
+            try {
+              const bp = JSON.parse(localStorage.getItem(k) || 'null');
+              if (bp && Number.isFinite(bp.padL) && bp.padL <= 34) promotedBookPad = bp;
+            } catch { }
+            removeKeys.push(k);
+          }
+        }
+        if (promotedBookPad) {
+          localStorage.setItem(MOBILE_PAD_DEF_KEY, JSON.stringify(promotedBookPad));
+        }
+        if (promotedBookSet) {
+          const mergedGlobal = {
+            ...(JSON.parse(localStorage.getItem('jingdu.settings') || 'null') || {}),
+            ...promotedBookSet,
+            ...(promotedBookPad || {})
+          };
+          localStorage.setItem('jingdu.settings', JSON.stringify(mergedGlobal));
+          Object.assign(S, mergedGlobal);
+          if (typeof defaultReadingSettings !== 'undefined') defaultReadingSettings = { ...S };
+        }
+        removeKeys.forEach(k => localStorage.removeItem(k));
+        localStorage.setItem(MOBILE_GLOBAL_MIGRATED_KEY, '1');
       }
+    } catch { }
+  }
+
+  /* ── 1. 手机端全局统一左右边距管理（全书库共享同一套手机版式，且不污染电脑大屏边距） ── */
+  function readMobilePad() {
+    try {
       const def = JSON.parse(localStorage.getItem(MOBILE_PAD_DEF_KEY) || 'null');
       if (def && Number.isFinite(def.padL) && Number.isFinite(def.padR)) return def;
     } catch { }
     return { padL: 5.5, padR: 5.5 };
   }
 
-  function saveMobilePad(bid, padL, padR) {
-    const val = JSON.stringify({ padL, padR });
+  function saveMobilePad(padL, padR) {
     try {
-      if (bid) localStorage.setItem(MOBILE_PAD_BOOK_PREFIX + bid, val);
-      else localStorage.setItem(MOBILE_PAD_DEF_KEY, val);
+      localStorage.setItem(MOBILE_PAD_DEF_KEY, JSON.stringify({ padL, padR }));
     } catch { }
   }
 
@@ -67,7 +105,7 @@
   function loadMobilePadsIntoState() {
     if (!isNarrow()) return;
     syncPadSliderRange();
-    const mp = readMobilePad(book?.id);
+    const mp = readMobilePad();
     S.padL = mp.padL;
     S.padR = mp.padR;
     applySettings();
@@ -76,13 +114,20 @@
   function initMobileMargins() {
     syncPadSliderRange();
 
-    // 包装 applyBookSettings：在手机上打开书时自动套用手机专属左右边距（默认 5.5%），不继承电脑的 22%
+    // 包装 applyBookSettings：在手机上打开任何书都统一套用手机全局左右边距
     if (typeof window.applyBookSettings === 'function') {
       const origApplyBook = window.applyBookSettings;
       window.applyBookSettings = function (preferences) {
         origApplyBook(preferences);
-        if (isNarrow()) {
-          const mp = readMobilePad(book?.id);
+        const undoBtn = document.getElementById('btnUndoType');
+    if (undoBtn) {
+      undoBtn.addEventListener('click', () => {
+        if (isNarrow()) setTimeout(() => saveMobilePad(S.padL, S.padR), 0);
+      });
+    }
+
+    if (isNarrow()) {
+          const mp = readMobilePad();
           S.padL = mp.padL;
           S.padR = mp.padR;
           applySettings();
@@ -90,44 +135,35 @@
       };
     }
 
-    // 监听左右边距滑杆拖动：在手机端实时写入手机专属存储
+    // 监听左右边距滑杆拖动：在手机端实时写入手机全局存储（所有书共享）
     for (const k of ['padL', 'padR']) {
       const inp = document.querySelector(`.ctl[data-k="${k}"] input`);
       if (!inp) continue;
       inp.addEventListener('input', () => {
         if (!isNarrow()) return;
-        // 等 app.js 自身的联动（lockPad）执行完后保存最新 S.padL / S.padR
         setTimeout(() => {
-          saveMobilePad(book?.id, S.padL, S.padR);
+          saveMobilePad(S.padL, S.padR);
         }, 0);
       });
     }
 
-    // 在手机上点「舒适 / 大字 / 特大 / 超大 / 恢复默认」预设时，套用适合手机窄屏的字号与边距，不套用电脑端 52px/22%
+    // 在手机上点「舒适 / 大字 / 特大 / 超大 / 恢复默认」预设时，套用手机全局字号与边距
     document.querySelectorAll('.preset[data-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
         if (!isNarrow()) return;
         const mp = MOBILE_PRESETS[btn.dataset.preset] || MOBILE_PRESETS.comfort;
         Object.assign(S, mp);
-        saveMobilePad(book?.id, mp.padL, mp.padR);
+        saveMobilePad(mp.padL, mp.padR);
         applySettings();
         saveSettings();
         queueRestore();
       });
     });
 
-    const makeDefBtn = document.getElementById('typeMakeDefault');
-    if (makeDefBtn) {
-      makeDefBtn.addEventListener('click', () => {
-        if (isNarrow()) saveMobilePad(null, S.padL, S.padR);
-      });
-    }
-    const useDefBtn = document.getElementById('typeUseDefault');
-    if (useDefBtn) {
-      useDefBtn.addEventListener('click', () => {
-        if (!isNarrow() || !book) return;
-        try { localStorage.removeItem(MOBILE_PAD_BOOK_PREFIX + book.id); } catch { }
-        setTimeout(loadMobilePadsIntoState, 20);
+    const undoBtn = document.getElementById('btnUndoType');
+    if (undoBtn) {
+      undoBtn.addEventListener('click', () => {
+        if (isNarrow()) setTimeout(() => saveMobilePad(S.padL, S.padR), 0);
       });
     }
 
@@ -331,8 +367,8 @@
     window.addEventListener('resize', clampScrollX, { passive: true });
   }
 
-  /* ── 6. 单手触屏阅读手势：轻点中央呼出菜单 + 轻点上下/左右翻屏 + 左缘右滑返回 ── */
-  let tapPageOn = true;
+  /* ── 6. 单手触屏阅读手势：默认轻点任意正文仅呼出/收起菜单（不跳动页面）+ 左缘右滑返回 ── */
+  let tapPageOn = false;
   try {
     const saved = localStorage.getItem(TAP_PREF_KEY);
     if (saved !== null) tapPageOn = saved === '1';
