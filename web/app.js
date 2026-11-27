@@ -1972,10 +1972,11 @@ let libraryScrollObserver = null;
 function renderBookCard(b) {
   const kindName = { epub: 'EPUB', pdf: 'PDF', 'pdf-scan': '扫描件', docx: 'WORD',
                      txt: 'TXT', md: 'MD', html: 'HTML' }[b.kind] || (b.kind || '').toUpperCase();
+  const cleanTitle = String(b.title || '').replace(/^《(.+)》$/, '$1').trim() || b.title || '';
   const apiBookPrefix = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) ? './api/book/' : '/api/book/';
   const cov = b.cover
-    ? `<div class="fallback">${esc(b.title).slice(0, 26)}</div><img class="cov-img" src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt="" loading="lazy" decoding="async" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`
-    : `<div class="fallback">${esc(b.title).slice(0, 30)}</div>`;
+    ? `<div class="fallback">${esc(cleanTitle).slice(0, 26)}</div><img class="cov-img" src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt="" loading="lazy" decoding="async" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`
+    : `<div class="fallback">${esc(cleanTitle).slice(0, 30)}</div>`;
   const offlineMeta = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE && b.cached)
     ? `<span class="meta-offline">已缓存</span>` : '';
   return `<div class="card${picked.has(b.id) ? ' picked' : ''}${b.pinned ? ' pinned' : ''}" data-id="${esc(b.id)}">
@@ -1986,7 +1987,7 @@ function renderBookCard(b) {
       <button class="del" title="移到回收站">✕</button>`}
       ${b.srcOk === false ? '<span class="warn-src">源文件失联</span>' : ''}
     </div>
-    <h3>${b.pinned ? '<span class="pin-label">置顶 · </span>' : ''}${esc(b.title)}</h3>
+    <h3 title="${esc(cleanTitle)}">${b.pinned ? '<span class="pin-label">置顶 · </span>' : ''}${esc(cleanTitle)}</h3>
     ${b.author ? `<div class="by">${esc(b.author)}</div>` : ''}
     <div class="meta">
       <span>${b.chars > 9999 ? Math.round(b.chars / 10000) + ' 万字' : b.chars + ' 字'}</span>

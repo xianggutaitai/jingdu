@@ -54,11 +54,14 @@
   }
 
   function syncPadSliderRange() {
-    const maxVal = isNarrow() ? '34' : '46';
+    const narrow = isNarrow();
+    const maxVal = narrow ? '34' : '46';
     for (const k of ['padL', 'padR']) {
       const inp = document.querySelector(`.ctl[data-k="${k}"] input`);
       if (inp) inp.max = maxVal;
     }
+    const fsInp = document.querySelector('.ctl[data-k="fs"] input');
+    if (fsInp) fsInp.max = narrow ? '40' : '96';
   }
 
   function loadMobilePadsIntoState() {
@@ -220,7 +223,12 @@
       if (el) el.onclick = fn;
     };
 
-    bind('mbToc', () => openPanel('drawerToc'));
+    bind('mbToc', () => {
+      openPanel('drawerToc');
+      requestAnimationFrame(() => {
+        document.querySelector('#tocList .toc-item.cur')?.scrollIntoView({ block: 'center' });
+      });
+    });
     bind('mbNotes', () => openPanel('drawerNotes'));
     bind('mbMark', () => openPanel('drawerMarks'));
     bind('mbNight', toggleDayNight);
