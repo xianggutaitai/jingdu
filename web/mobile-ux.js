@@ -1,10 +1,10 @@
 /* ══════════════ 静读 · 移动端原生级交互体验增强 (mobile-ux.js) ══════════════
  * 针对 iPhone / 窄屏触控深度打磨（桌面宽屏保持原有体验不变）：
- * 1. 书架「继续阅读」一键直达横卡 + 顶部下拉刷新云端同步 + 封面无裂图平滑显影
+ * 1. 手机端独立左右边距系统（0%～34% 全程实时跟手、支持单眼/单手左右不对称调节，且不与电脑大屏 22% 边距互冲）
  * 2. 微信读书式轻点屏幕中央呼出/收起菜单 + 单手轻点上下/左右区域平滑翻屏
  * 3. 大拇指黄金热区底部操控栏（目录 / 笔记 / 书签 / 一键日夜切换 / Aa 排版 + 章节进度滑杆）
- * 4. iOS 底部半屏抽屉（调字号时上半屏实时预览正文）+ 按住抽屉头下滑关闭 + 左边缘右滑回书架
- * 5. 状态栏色值（theme-color）随纸色/夜色实时同步，消除 iOS 灵动岛/刘海色差割裂感
+ * 4. iOS 底部半屏抽屉（调字号边距时上半屏实时预览正文）+ 按住抽屉头下滑关闭 + 左边缘右滑回书架
+ * 5. 书架顶部下拉刷新云端同步 + 封面无裂图平滑显影 + 状态栏色值（theme-color）随纸色/夜色实时同步
  */
 'use strict';
 
@@ -20,9 +20,121 @@
 
   const TAP_PREF_KEY = 'jingdu.mobile.tapPage';
   const DAY_THEME_KEY = 'jingdu.mobile.dayTheme';
+  const MOBILE_PAD_DEF_KEY = 'jingdu.mobile.pad.default';
+  const MOBILE_PAD_BOOK_PREFIX = 'jingdu.mobile.pad.book.';
+  const MOBILE_PRESET_PADS = {
+    comfort: 5.5,
+    large: 5.0,
+    xl: 4.0,
+    xxl: 3.0,
+    reset: 5.5
+  };
+
   const isNarrow = () => window.innerWidth <= 760;
 
-  /* ── 1. 状态栏颜色与夜间/日间一键切换 ── */
+  /* ── 1. 手机端独立左右边距管理（解决窄屏封顶锁死滑杆问题，同时不污染电脑大屏边距） ── */
+  function readMobilePad(bid) {
+    try {
+      if (bid) {
+        const bp = JSON.parse(localStorage.getItem(MOBILE_PAD_BOOK_PREFIX + bid) || 'null');
+        if (bp && Number.isFinite(bp.padL) && Number.isFinite(bp.padR)) return bp;
+      }
+      const def = JSON.parse(localStorage.getItem(MOBILE_PAD_DEF_KEY) || 'null');
+      if (def && Number.isFinite(def.padL) && Number.isFinite(def.padR)) return def;
+    } catch { }
+    return { padL: 5.5, padR: 5.5 };
+  }
+
+  function saveMobilePad(bid, padL, padR) {
+    const val = JSON.stringify({ padL, padR });
+    try {
+      if (bid) localStorage.setItem(MOBILE_PAD_BOOK_PREFIX + bid, val);
+      else localStorage.setItem(MOBILE_PAD_DEF_KEY, val);
+    } catch { }
+  }
+
+  function syncPadSliderRange() {
+    const maxVal = isNarrow() ? '34' : '46';
+    for (const k of ['padL', 'padR']) {
+      const inp = document.querySelector(`.ctl[data-k="${k}"] input`);
+      if (inp) inp.max = maxVal;
+    }
+  }
+
+  function loadMobilePadsIntoState() {
+    if (!isNarrow()) return;
+    syncPadSliderRange();
+    const mp = readMobilePad(book?.id);
+    S.padL = mp.padL;
+    S.padR = mp.padR;
+    applySettings();
+  }
+
+  function initMobileMargins() {
+    syncPadSliderRange();
+
+    // 包装 applyBookSettings：在手机上打开书时自动套用手机专属左右边距（默认 5.5%），不继承电脑的 22%
+    if (typeof window.applyBookSettings === 'function') {
+      const origApplyBook = window.applyBookSettings;
+      window.applyBookSettings = function (preferences) {
+        origApplyBook(preferences);
+        if (isNarrow()) {
+          const mp = readMobilePad(book?.id);
+          S.padL = mp.padL;
+          S.padR = mp.padR;
+          applySettings();
+        }
+      };
+    }
+
+    // 监听左右边距滑杆拖动：在手机端实时写入手机专属存储
+    for (const k of ['padL', 'padR']) {
+      const inp = document.querySelector(`.ctl[data-k="${k}"] input`);
+      if (!inp) continue;
+      inp.addEventListener('input', () => {
+        if (!isNarrow()) return;
+        // 等 app.js 自身的联动（lockPad）执行完后保存最新 S.padL / S.padR
+        setTimeout(() => {
+          saveMobilePad(book?.id, S.padL, S.padR);
+        }, 0);
+      });
+    }
+
+    // 在手机上点「舒适 / 大字 / 特大 / 超大 / 恢复默认」预设时，将边距映射为适合窄屏的比例而非桌面的 22%
+    document.querySelectorAll('.preset[data-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!isNarrow()) return;
+        const p = MOBILE_PRESET_PADS[btn.dataset.preset] ?? 5.5;
+        S.padL = p;
+        S.padR = p;
+        saveMobilePad(book?.id, p, p);
+        applySettings();
+        queueRestore();
+      });
+    });
+
+    const makeDefBtn = document.getElementById('typeMakeDefault');
+    if (makeDefBtn) {
+      makeDefBtn.addEventListener('click', () => {
+        if (isNarrow()) saveMobilePad(null, S.padL, S.padR);
+      });
+    }
+    const useDefBtn = document.getElementById('typeUseDefault');
+    if (useDefBtn) {
+      useDefBtn.addEventListener('click', () => {
+        if (!isNarrow() || !book) return;
+        try { localStorage.removeItem(MOBILE_PAD_BOOK_PREFIX + book.id); } catch { }
+        setTimeout(loadMobilePadsIntoState, 20);
+      });
+    }
+
+    if (isNarrow()) {
+      setTimeout(loadMobilePadsIntoState, 60);
+    }
+    window.addEventListener('resize', syncPadSliderRange);
+  }
+
+  /* ── 2. 状态栏颜色与夜间/日间一键切换 ── */
   function syncThemeMetaAndNightBtn() {
     const theme = document.documentElement.dataset.theme || 'paper';
     const isDark = theme === 'night' || theme === 'black';
@@ -58,66 +170,22 @@
     toast(target === 'night' ? '已切换夜间护眼模式' : '已恢复日间阅读模式', 1400);
   }
 
-  // 监听 html[data-theme] 与 data-view 变化，实时同步状态栏色值和底栏状态
   const rootObserver = new MutationObserver(muts => {
     for (const m of muts) {
       if (m.attributeName === 'data-theme') syncThemeMetaAndNightBtn();
       if (m.attributeName === 'data-chrome' && H.dataset.chrome === '1') {
         syncMobileChapterSlider();
       }
-      if (m.attributeName === 'data-view') {
-        if (H.dataset.view === 'reader' && isNarrow()) {
-          // 刚进入阅读页时短暂展示状态后收起顶底栏，留出全屏纯净纸面
-          clearTimeout(syncMobileChapterSlider._initT);
-          syncMobileChapterSlider._initT = setTimeout(() => {
-            syncMobileChapterSlider();
-          }, 120);
-        }
+      if (m.attributeName === 'data-view' && H.dataset.view === 'reader' && isNarrow()) {
+        clearTimeout(syncMobileChapterSlider._initT);
+        syncMobileChapterSlider._initT = setTimeout(syncMobileChapterSlider, 120);
       }
     }
   });
   rootObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-chrome', 'data-view'] });
 
-  /* ── 2. 书架「继续阅读」快捷横卡 + 封面兜底激活 ── */
-  function renderContinueReadingCard() {
-    const box = document.getElementById('continueReading');
-    if (!box) return;
-    const q = (document.getElementById('libSearch')?.value || '').trim();
-    if (!isNarrow() || picking || q || !Array.isArray(libraryCache) || !libraryCache.length) {
-      box.hidden = true;
-      return;
-    }
-    // 找最近有阅读时间戳或有进度的书
-    const recent = [...libraryCache]
-      .filter(b => (b.last || 0) > 0 || (b.progress || 0) > 0)
-      .sort((a, b) => (b.last || 0) - (a.last || 0) || (b.progress || 0) - (a.progress || 0))[0];
-
-    if (!recent) {
-      box.hidden = true;
-      return;
-    }
-
-    const apiPrefix = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) ? './api/book/' : '/api/book/';
-    const covHtml = recent.cover
-      ? `<div class="fallback">${esc(recent.title).slice(0, 6)}</div><img class="cov-img" src="${apiPrefix}${encodeURIComponent(recent.id)}/cover?w=360" alt="" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`
-      : `<div class="fallback">${esc(recent.title).slice(0, 6)}</div>`;
-
-    box.hidden = false;
-    box.innerHTML = `
-      <div class="cc-cov">${covHtml}</div>
-      <div class="cc-info">
-        <div class="cc-eyebrow">继续阅读 · 已读 ${recent.progress || 0}%</div>
-        <div class="cc-title">${esc(recent.title)}</div>
-        <div class="cc-bar"><i style="width:${recent.progress || 0}%"></i></div>
-      </div>
-      <span class="cc-arrow">继续 ›</span>
-    `;
-    box.onclick = () => openBook(recent.id);
-  }
-
+  /* ── 3. 书架封面无裂图显影回调 ── */
   window.onJingduLibraryRendered = () => {
-    renderContinueReadingCard();
-    // 对浏览器已完成缓存的图片立即补加 .ready
     document.querySelectorAll('img.cov-img').forEach(img => {
       if (img.complete && img.naturalWidth > 0) img.classList.add('ready');
     });
@@ -125,11 +193,8 @@
       window.hydrateAllBookImages();
     }
   };
-  window.addEventListener('resize', () => {
-    if (H.dataset.view === 'library') renderContinueReadingCard();
-  });
 
-  /* ── 3. 大拇指底部操控栏（目录 / 笔记 / 书签 / 夜间 / Aa + 章节滑杆） ── */
+  /* ── 4. 大拇指底部操控栏（目录 / 笔记 / 书签 / 夜间 / Aa + 章节滑杆） ── */
   function syncMobileChapterSlider() {
     if (!book || !Array.isArray(book.spine) || !book.spine.length) return;
     const range = document.getElementById('mbChRange');
@@ -160,8 +225,8 @@
     bind('mbMark', () => openPanel('drawerMarks'));
     bind('mbNight', toggleDayNight);
     bind('mbType', () => {
+      syncPadSliderRange();
       openPanel('panelType');
-      // 窄屏打开排版半屏面板时保持上方正文清晰可见，方便边拖边看字号变化
       const scrim = document.getElementById('scrim');
       if (scrim && isNarrow() && !document.getElementById('panelType').hidden) {
         scrim.classList.add('transparent-scrim');
@@ -199,7 +264,6 @@
       });
     }
 
-    // 当任何面板关闭时清理透明遮罩标记
     const scrim = document.getElementById('scrim');
     if (scrim) {
       new MutationObserver(() => {
@@ -207,7 +271,6 @@
       }).observe(scrim, { attributes: true, attributeFilter: ['hidden'] });
     }
 
-    // 滚动更新章节时同步底部滑杆读数
     window.addEventListener('scroll', () => {
       if (H.dataset.view === 'reader' && H.dataset.chrome === '1' && isNarrow()) {
         syncMobileChapterSlider();
@@ -215,7 +278,7 @@
     }, { passive: true });
   }
 
-  /* ── 4. 单手触屏阅读手势：轻点中央呼出菜单 + 轻点上下/左右翻屏 + 左缘右滑返回 ── */
+  /* ── 5. 单手触屏阅读手势：轻点中央呼出菜单 + 轻点上下/左右翻屏 + 左缘右滑返回 ── */
   let tapPageOn = true;
   try {
     const saved = localStorage.getItem(TAP_PREF_KEY);
@@ -260,27 +323,22 @@
       const dy = t.clientY - start.y;
       const dt = Date.now() - start.time;
 
-      // 手势 A：iOS 风格屏幕最左边缘向右轻滑 -> 返回书架
+      // iOS 屏幕最左边缘向右轻滑返回书架
       if (start.x <= 22 && dx >= 78 && Math.abs(dy) < 44 && dt < 500 && !anyPanelOpen()) {
         toLibrary();
         return;
       }
 
-      // 若有面板/气泡/选择工具条正打开，不触发正文点按翻页
       if (anyPanelOpen() || !$('#notePop').hidden || !$('#selTool').hidden) return;
-
-      // 判定是否为干净的短按（排除滑动滚屏、长按选词）
       if (dt > 290 || Math.hypot(dx, dy) > 12 || Math.abs(window.scrollY - start.scrollY) > 8) return;
       const nowSel = (window.getSelection()?.toString() || '').trim();
       if (start.hadSel || nowSel) return;
 
-      // 点击链接、高亮划线、正文插图、固定栏或返回胶囊时保持原有行为
       const hitInteractive = start.target?.closest?.(
         'a, button, input, select, textarea, label, mark.hl, img, #topbar, #mobileBar, #statusbar, .backjump, .cloud-jump-bar, .drawer'
       );
       if (hitInteractive) return;
 
-      // 若菜单栏当前展开着，轻点正文任意处立即收起菜单进入沉浸阅读
       if (H.dataset.chrome === '1') {
         clearTimeout(chromeT);
         H.dataset.chrome = '0';
@@ -296,23 +354,20 @@
         H.dataset.chrome = '1';
         syncMobileChapterSlider();
         clearTimeout(chromeT);
-        // 手机上主动点开菜单时给足 8 秒操作时间，避免手指刚伸过去就自动缩回
         chromeT = setTimeout(() => {
           if (window.scrollY > 80 && !anyPanelOpen()) H.dataset.chrome = '0';
         }, 8000);
         return;
       }
 
-      // 单手轻点翻屏：下方或右侧 = 下一屏；上方或左侧 = 上一屏（保留重叠行）
       const step = Math.max(160, vh - 56 - (S.overlap || 2) * (S.fs || 20) * (S.lh || 1.8));
       const goNext = (t.clientY > vh * 0.70) || (t.clientX > vw * 0.80);
       window.scrollBy({ top: goNext ? step : -step, behavior: 'smooth' });
     }, { passive: true });
   }
 
-  /* ── 5. iOS 底部抽屉下滑关闭 + 书架顶部下拉刷新同步 ── */
+  /* ── 6. iOS 底部抽屉下滑关闭 + 书架顶部下拉刷新同步 ── */
   function initDrawerSwipeAndPullRefresh() {
-    // 5a. 按住抽屉标题栏下滑关闭抽屉
     let drStartY = null;
     document.querySelectorAll('.drawer .dr-head').forEach(head => {
       head.addEventListener('touchstart', e => {
@@ -327,7 +382,6 @@
       }, { passive: true });
     });
 
-    // 5b. 书架顶部下拉刷新云盘同步
     let pullStartY = null;
     let pullArmed = false;
     const hint = document.getElementById('pullRefreshHint');
@@ -380,9 +434,9 @@
   }
 
   /* ── 启动初始化 ── */
+  initMobileMargins();
   syncThemeMetaAndNightBtn();
   initMobileBottomBar();
   initTouchReadingGestures();
   initDrawerSwipeAndPullRefresh();
-  if (H.dataset.view === 'library') renderContinueReadingCard();
 })();

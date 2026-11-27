@@ -528,13 +528,7 @@ html[data-offline="1"] #library{ padding-top:calc(2.4em + var(--offh, 3.2em)) }
   padding-left:calc(var(--padL) * 1% + env(safe-area-inset-left));
   padding-right:calc(var(--padR) * 1% + env(safe-area-inset-right));
 }
-/* 手机屏窄，桌面上舒服的两成边距在这里会把正文挤成一条，给它封个顶 */
-@media (max-width:760px){
-  #page{
-    padding-left:calc(min(var(--padL) * 1%, 6%) + env(safe-area-inset-left));
-    padding-right:calc(min(var(--padR) * 1%, 6%) + env(safe-area-inset-right));
-  }
-}
+/* 手机端左右边距由 mobile-ux.js 独立维护默认值（5.5%），不再用 min() 硬锁滑杆上限 */
 .drawer{ padding-top:env(safe-area-inset-top) }
 .dr-body{ padding-bottom:calc(2em + env(safe-area-inset-bottom)) }
 #library{ padding-top:calc(2.4em + env(safe-area-inset-top)) }
@@ -759,102 +753,129 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
 .pull-hint.armed{ color:var(--accent); font-weight:600 }
 #scrim.transparent-scrim{ background:transparent }
 
-/* ══════════════ 手机端窄屏（≤760px）全面原生化布局 ══════════════ */
+/* ══════════════ 手机端窄屏（≤760px）静雅书卷美学布局 ══════════════ */
 @media (max-width:760px){
   .mobile-only-chk{ display:inline-flex }
 
-  /* 1. 手机书架顶栏与三列精致网格 */
+  /* 1. 书架顶栏：收掉厚重线框，改为安静柔和的水墨纸感布局 */
   #library{
-    padding:calc(1em + env(safe-area-inset-top, 0px)) .95em calc(4.5em + env(safe-area-inset-bottom, 0px));
+    padding:calc(.95em + env(safe-area-inset-top, 0px)) 1em calc(4.5em + env(safe-area-inset-bottom, 0px));
   }
   .lib-head{
-    gap:.65em; margin-bottom:.95em; align-items:center;
+    display:grid; grid-template-columns:auto 1fr;
+    align-items:center; gap:.65em .75em; margin-bottom:.75em;
   }
-  .lib-title{ font-size:1.42em; letter-spacing:.08em }
+  .lib-title{
+    font-size:1.38em; font-weight:700; letter-spacing:.1em; margin:0;
+  }
   .lib-tools{
-    width:100%; display:grid;
-    grid-template-columns:1fr auto auto auto;
-    gap:.45em;
+    display:contents;
   }
   .lib-tools #libSearch{
-    grid-column:1 / -1; width:100%;
-    border-radius:999px; padding:.52em .95em;
-    background:var(--card);
+    grid-column:1 / -1; order:2; width:100%;
+    border-radius:11px; padding:.54em .9em;
+    background:color-mix(in srgb, var(--fg) 5.5%, var(--bg));
+    border:1px solid transparent; font-size:.94em;
   }
-  .lib-tools .btn{
-    padding:.44em .72em; font-size:.86em; border-radius:999px;
-    justify-content:center; text-align:center;
+  .lib-tools #libSearch:focus{
+    background:var(--card); border-color:color-mix(in srgb, var(--accent) 45%, var(--line));
   }
-  html[data-cloud-standalone="1"] .lib-tools{
-    grid-template-columns:repeat(3, 1fr);
+  /* 顶栏右侧三颗轻量胶囊并排在「静读」标题同一行右侧，省去整整一行高度 */
+  html[data-cloud-standalone="1"] .lib-head{
+    display:flex; flex-wrap:wrap; align-items:center; gap:.55em .4em;
   }
+  html[data-cloud-standalone="1"] .lib-title{ margin-right:auto }
+  html[data-cloud-standalone="1"] .lib-tools{ display:contents }
+  html[data-cloud-standalone="1"] .lib-tools .btn{
+    order:1; padding:.34em .68em; font-size:.8em; border-radius:999px;
+    background:color-mix(in srgb, var(--fg) 5%, transparent);
+    border-color:transparent; color:var(--fg);
+  }
+  html[data-cloud-standalone="1"] .lib-tools #libSearch{
+    order:3; flex:1 1 100%; margin-top:.15em;
+  }
+
+  /* 筛选行：弱化边框，像原生书架副栏一样克制安静 */
   .lib-filter{
-    gap:.42em; margin:0 0 1em; flex-wrap:nowrap; overflow-x:auto;
-    scrollbar-width:none; padding-bottom:2px;
+    gap:.35em; margin:0 0 1.05em; flex-wrap:nowrap; overflow-x:auto;
+    scrollbar-width:none; padding-bottom:2px; align-items:center;
   }
   .lib-filter::-webkit-scrollbar{ display:none }
   .lib-filter .inp.tiny,.lib-filter .btn.tiny{
-    border-radius:999px; padding:.34em .68em; font-size:.82em; flex-shrink:0;
+    border-radius:8px; padding:.28em .56em; font-size:.8em; flex-shrink:0;
+    background:transparent; border-color:color-mix(in srgb, var(--line) 70%, transparent);
+    color:var(--muted);
   }
 
-  /* 继续阅读快捷横卡 */
-  .continue-card{
-    display:flex; align-items:center; gap:.8em;
-    background:var(--card); border:1px solid var(--line); border-radius:14px;
-    padding:.7em .85em; margin:0 0 1em; cursor:pointer;
-    box-shadow:0 6px 20px -14px rgba(0,0,0,.35);
-    active:scale(.99);
-  }
-  .continue-card .cc-cov{
-    width:40px; height:56px; flex:0 0 40px; border-radius:5px; overflow:hidden;
-    position:relative; border:1px solid var(--line); background:var(--bg);
-    display:flex; align-items:center; justify-content:center;
-  }
-  .continue-card .cc-cov .fallback{ font-size:.62em; padding:.2em; text-align:center; line-height:1.2 }
-  .continue-card .cc-info{ flex:1; min-width:0 }
-  .continue-card .cc-eyebrow{ font-size:.75em; color:var(--accent); font-weight:600; margin-bottom:.15em }
-  .continue-card .cc-title{
-    font-size:.92em; font-weight:600; white-space:nowrap;
-    overflow:hidden; text-overflow:ellipsis; margin-bottom:.4em;
-  }
-  .continue-card .cc-bar{ height:3px; background:var(--line); border-radius:99px; overflow:hidden }
-  .continue-card .cc-bar i{ display:block; height:100%; background:var(--accent) }
-  .continue-card .cc-arrow{
-    flex:0 0 auto; font-size:.82em; color:var(--accent); font-weight:600;
-    background:color-mix(in srgb, var(--accent) 12%, transparent);
-    padding:.35em .7em; border-radius:999px;
-  }
-
-  /* 黄金三列封面书架 */
+  /* 2. 黄金三列实体书质感封面网格 */
   .grid:not(.book-list){
     grid-template-columns:repeat(3, minmax(0, 1fr));
-    gap:1.15em .72em;
+    gap:1.28em .82em;
   }
-  .grid:not(.book-list) .cover{ border-radius:7px }
-  .grid:not(.book-list) .cover .fallback{ font-size:.78em; padding:.6em; line-height:1.4 }
+  .grid:not(.book-list) .cover{
+    border-radius:5px 7px 7px 5px;
+    border:1px solid color-mix(in srgb, var(--fg) 9%, transparent);
+    box-shadow:
+      0 6px 14px -6px rgba(0,0,0,.22),
+      0 1px 3px rgba(0,0,0,.08);
+  }
+  /* 书脊微光折痕，赋予实体纸书立体感 */
+  .grid:not(.book-list) .cover::after{
+    content:""; position:absolute; inset:0; z-index:2; pointer-events:none;
+    border-radius:inherit;
+    box-shadow:
+      inset 3px 0 5px -2px rgba(255,255,255,.32),
+      inset 1px 0 0 rgba(0,0,0,.08);
+  }
+  .grid:not(.book-list) .cover .fallback{
+    font-size:.76em; padding:.65em; line-height:1.42; font-weight:500;
+  }
   .grid:not(.book-list) .card h3{
-    font-size:.84em; line-height:1.36; margin:.48em 0 .12em;
+    font-size:.84em; font-weight:500; line-height:1.38; margin:.52em 0 .14em;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
   }
+  /* 隐藏标题前重复喧宾夺主的“置顶 · ”文字与左上角格式黑签 */
+  .card .pin-label{ display:none !important }
+  .card .tag{ display:none !important }
+
+  /* 置顶标志移至左上角：半透明毛玻璃微章，克制内敛不抢书封视觉 */
+  .grid:not(.book-list) .card .pin:not(.on){ opacity:0; pointer-events:none }
+  .grid:not(.book-list) .card .pin.on{
+    left:5px; top:5px; right:auto;
+    width:18px; height:18px; border-radius:4.5px;
+    background:rgba(24, 22, 20, .34);
+    backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
+    color:rgba(255, 255, 255, .86);
+    box-shadow:0 1px 3px rgba(0,0,0,.15);
+    opacity:1;
+  }
+  .grid:not(.book-list) .card .pin.on svg{ width:10px; height:10px }
+
   .grid:not(.book-list) .card .by{
-    font-size:.73em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    font-size:.72em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:.85;
   }
   .grid:not(.book-list) .card .meta{
-    font-size:.68em; gap:.35em; margin-top:.22em;
+    font-size:.68em; gap:.38em; margin-top:.2em; align-items:center;
   }
-  .grid:not(.book-list) .card .meta span:nth-child(n+2){ display:none }
-  /* 未置顶的书隐藏灰圆点，保持手机书封干净；已置顶的保留醒目图钉 */
-  .grid:not(.book-list) .card .pin:not(.on){ opacity:0; pointer-events:none }
-  .grid:not(.book-list) .card .pin.on{ right:.35em; top:.35em; width:1.55em; height:1.55em; opacity:1 }
-  .grid:not(.book-list) .card .tag{ font-size:.6em; padding:.12em .36em; top:.35em; left:.35em }
-  .card .cover .tag-offline{ font-size:.6em; padding:.1em .36em; left:.35em; bottom:.35em }
+  .grid:not(.book-list) .card .meta span:not(:first-child):not(.meta-offline){ display:none }
+  .card .meta .meta-offline{
+    color:color-mix(in srgb, var(--accent) 75%, var(--muted));
+    font-size:.95em;
+  }
+  .card .meta .meta-offline::before{ content:"· " }
+  .grid:not(.book-list) .card .bar{ height:2px; margin-top:.42em; opacity:.85 }
 
-  /* 2. 阅读页：极简顶栏 + 常驻沉浸微底栏 + 微信读书式大拇指操控栏 */
+  /* 列表视图下也同步隐藏格式签并弱化置顶标 */
+  .book-list .card .pin:not(.on){ opacity:.35 }
+  .book-list .card .pin.on{ background:color-mix(in srgb, var(--fg) 12%, transparent); color:var(--fg) }
+
+  /* 3. 阅读页：毛玻璃极简顶栏 + 书卷排版微调 + 大拇指操控栏 */
   #topbar{
-    padding:calc(.4em + env(safe-area-inset-top, 0px)) .65em .4em;
-    background:var(--card); border-bottom:1px solid var(--line);
+    padding:calc(.38em + env(safe-area-inset-top, 0px)) .6em .38em;
+    background:var(--chrome);
+    backdrop-filter:blur(18px) saturate(1.3); -webkit-backdrop-filter:blur(18px) saturate(1.3);
+    border-bottom:1px solid color-mix(in srgb, var(--line) 75%, transparent);
   }
-  /* 顶栏只留：← 返回 + 居中书名 + 繁简/搜索，其余全下沉到大拇指底栏 */
   #topbar #btnToc,
   #topbar #btnShelf,
   #topbar #btnNotes,
@@ -864,63 +885,89 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   }
   #topbar .tb-mid{
     display:block !important; flex:1; min-width:0;
-    font-size:.88em; font-weight:500; color:var(--fg);
+    font-size:.86em; font-weight:500; color:var(--muted);
     padding:0 .4em; text-align:center;
   }
   #topbar .tb-right{ margin-left:0; max-width:none; overflow:visible }
   #topbar .ic{ min-width:38px; min-height:38px; padding:.35em .5em }
 
-  /* 沉浸阅读时底部保留一行极淡章节与全书百分比（仿微信读书页脚） */
+  /* 沉浸阅读微页脚 */
   #statusbar{
     background:transparent; backdrop-filter:none;
-    padding:.25em 1.15em calc(.35em + env(safe-area-inset-bottom, 0px));
-    font-size:.73em; opacity:.62; pointer-events:none;
+    padding:.25em 1.2em calc(.35em + env(safe-area-inset-bottom, 0px));
+    font-size:.72em; opacity:.55; pointer-events:none;
     transform:none !important;
   }
   #statusbar #stChap{ display:none }
   html[data-chrome="1"] #statusbar{ opacity:0 !important }
 
+  /* 正文版心：直接响应 --padL / --padR（0%～34% 丝滑跟手），开启中日文标点挤压与悬挂 */
   #page{
     padding-top:calc(4.1em + env(safe-area-inset-top, 0px));
     padding-bottom:calc(6.5em + env(safe-area-inset-bottom, 0px));
-    padding-left:calc(min(var(--padL) * 1%, 5.5%) + env(safe-area-inset-left, 0px));
-    padding-right:calc(min(var(--padR) * 1%, 5.5%) + env(safe-area-inset-right, 0px));
+    padding-left:calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
+    padding-right:calc(var(--padR) * 1% + env(safe-area-inset-right, 0px));
+  }
+  #doc{
+    hanging-punctuation:allow-end;
+    text-spacing-trim:space-first;
   }
   #doc > article.chap:first-child > :first-child{ margin-top:.35em }
 
-  /* 手机端隐藏桌面专属快捷键说明与无按钮的另存说明行 */
-  #panelType .dr-foot{ display:none }
-  html[data-cloud-standalone="1"] #panelType .ctl:has(#btnSaveSimp),
-  html[data-cloud-standalone="1"] #panelType .ctl:has(#btnSaveSimp) + .note-line{
+  /* 排版面板精简：收掉冗长说明文字，让字号、边距、纸色一屏尽收大拇指下 */
+  #panelType .dr-foot,
+  #panelType .note-line,
+  #panelType #typeScope{
     display:none !important;
+  }
+  #panelType h4{ margin:1.05em 0 .4em }
+  #panelType .preset-row{ margin-bottom:.65em }
+  html[data-cloud-standalone="1"] #panelType .ctl:has(#btnSaveSimp){
+    display:none !important;
+  }
+
+  /* 选中文字底部工具条：毛玻璃规整双排 */
+  html[data-touch="1"] .seltool{
+    background:color-mix(in srgb, var(--card) 92%, transparent);
+    backdrop-filter:blur(18px) saturate(1.3); -webkit-backdrop-filter:blur(18px) saturate(1.3);
+    border-radius:18px; padding:10px 10px; gap:6px 4px;
+  }
+  html[data-touch="1"] .seltool .colors{
+    flex:1 1 100%; justify-content:space-evenly; padding-bottom:2px;
+  }
+  html[data-touch="1"] .seltool .dot{ width:36px; height:36px; min-height:36px }
+  html[data-touch="1"] .seltool button[data-act]{
+    flex:1 1 auto; min-height:40px; padding:.4em .45em; font-size:.86em; text-align:center;
   }
 
   /* 大拇指底部操控栏 */
   .mobile-bar{
-    display:flex; flex-direction:column; gap:.45em;
+    display:flex; flex-direction:column; gap:.4em;
     position:fixed; left:0; right:0; bottom:0; z-index:52;
-    background:var(--card); border-top:1px solid var(--line);
-    padding:.65em .75em calc(.5em + env(safe-area-inset-bottom, 0px));
-    box-shadow:0 -10px 30px rgba(0,0,0,.12);
+    background:color-mix(in srgb, var(--card) 92%, transparent);
+    backdrop-filter:blur(20px) saturate(1.35); -webkit-backdrop-filter:blur(20px) saturate(1.35);
+    border-top:1px solid color-mix(in srgb, var(--line) 80%, transparent);
+    padding:.6em .75em calc(.45em + env(safe-area-inset-bottom, 0px));
+    box-shadow:0 -8px 28px rgba(0,0,0,.1);
     transition:transform .24s cubic-bezier(.2,.8,.2,1), opacity .2s ease;
   }
   html[data-chrome="0"] .mobile-bar{
     transform:translateY(105%); opacity:0; pointer-events:none;
   }
   .mb-scrub{
-    display:flex; align-items:center; gap:.55em; padding:0 .2em .35em;
-    border-bottom:1px solid color-mix(in srgb, var(--line) 65%, transparent);
+    display:flex; align-items:center; gap:.55em; padding:0 .2em .32em;
+    border-bottom:1px solid color-mix(in srgb, var(--line) 55%, transparent);
   }
   .mb-chbtn{
-    flex:0 0 auto; font-size:.82em; color:var(--fg);
-    padding:.38em .65em; border-radius:999px;
+    flex:0 0 auto; font-size:.8em; color:var(--fg);
+    padding:.36em .65em; border-radius:999px;
     background:color-mix(in srgb, var(--fg) 6%, transparent);
   }
-  .mb-chbtn:disabled{ opacity:.35 }
+  .mb-chbtn:disabled{ opacity:.32 }
   .mb-slider-wrap{ flex:1; min-width:0; display:flex; flex-direction:column; gap:2px }
-  .mb-slider-wrap input[type=range]{ width:100%; height:1.5em; accent-color:var(--accent); margin:0 }
+  .mb-slider-wrap input[type=range]{ width:100%; height:1.45em; accent-color:var(--accent); margin:0 }
   .mb-chlabel{
-    font-size:.72em; color:var(--muted); text-align:center;
+    font-size:.71em; color:var(--muted); text-align:center;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
   .mb-tabs{
@@ -928,44 +975,40 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   }
   .mb-tab{
     display:flex; flex-direction:column; align-items:center; justify-content:center;
-    gap:3px; min-height:48px; padding:.25em 0; border-radius:10px;
-    color:var(--fg); font-size:.74em;
+    gap:3px; min-height:46px; padding:.2em 0; border-radius:10px;
+    color:var(--fg); font-size:.73em;
   }
   .mb-tab:active{ background:color-mix(in srgb, var(--fg) 8%, transparent) }
   .mb-tab.on{ color:var(--accent) }
   .mb-tab svg{
-    width:20px; height:20px; fill:none; stroke:currentColor;
-    stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round;
+    width:19px; height:19px; fill:none; stroke:currentColor;
+    stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round;
   }
-  .mb-tab .mb-aa{ font-size:1.32em; line-height:20px; font-weight:600 }
+  .mb-tab .mb-aa{ font-size:1.28em; line-height:19px; font-weight:600 }
 
-  /* 跳转返回胶囊抬高，避开底栏 */
   .backjump{ bottom:calc(env(safe-area-inset-bottom, 0px) + 2.4em); padding:.45em .95em; font-size:.84em }
-  html[data-chrome="1"] .backjump{ bottom:calc(env(safe-area-inset-bottom, 0px) + 8.6em) }
+  html[data-chrome="1"] .backjump{ bottom:calc(env(safe-area-inset-bottom, 0px) + 8.4em) }
 
-  /* 3. 抽屉全面改为 iOS 底部圆角半屏卡片（Bottom Sheet） */
+  /* 4. iOS 底部圆角半屏抽屉 */
   .drawer,.drawer.left,.drawer.right,.drawer.wide{
     left:0; right:0; top:auto; bottom:0;
     width:100%; max-height:78dvh;
     border-left:0; border-right:0; border-top:1px solid var(--line);
     border-radius:20px 20px 0 0;
     padding-top:.25em;
-    box-shadow:0 -14px 40px rgba(0,0,0,.22);
+    box-shadow:0 -14px 40px rgba(0,0,0,.2);
     animation:mobileSheetUp .22s cubic-bezier(.2,.8,.2,1);
   }
-  /* 排版面板只占下半屏 52%，露出上半屏真实正文实时预览字号和背景色变化！ */
-  #panelType.drawer{ max-height:52dvh }
+  #panelType.drawer{ max-height:54dvh }
   @keyframes mobileSheetUp{ from{ transform:translateY(100%) } to{ transform:translateY(0) } }
 
-  .dr-head{
-    position:relative; padding:1.05em 1.1em .6em;
-  }
+  .dr-head{ position:relative; padding:1em 1.1em .55em }
   .dr-head::before{
     content:""; position:absolute; top:7px; left:50%; transform:translateX(-50%);
     width:36px; height:4px; border-radius:99px; background:var(--line);
   }
 
-  /* 4. 批注输入气泡固定在屏幕上方安全区，彻底杜绝 iOS 软键盘弹出时遮挡输入框 */
+  /* 5. 批注输入气泡固定顶部安全区防键盘遮挡 */
   .notepop{
     position:fixed !important;
     left:10px !important; right:10px !important;
@@ -976,7 +1019,6 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   }
   .notepop textarea{ min-height:4.8em; max-height:26dvh }
 
-  /* 5. 通用弹窗贴底弹出，单手好按 */
   .modal{ padding:.65em; align-items:flex-end }
   .modal-box{
     width:100%; max-height:86dvh;

@@ -24,9 +24,10 @@ const PRESETS = {
 };
 
 const FONTS = [
-  ['sans', '思源黑体', '"Noto Sans SC","Microsoft YaHei",system-ui,sans-serif', 'Noto Sans SC'],
-  ['yahei', '微软雅黑', '"Microsoft YaHei","Noto Sans SC",sans-serif', 'Microsoft YaHei'],
-  ['song', '宋体', '"SimSun","Songti SC",serif', 'SimSun']
+  ['sans', '黑体 / 苹方', '"PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,-apple-system,sans-serif', 'PingFang SC'],
+  ['yahei', '微软雅黑', '"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif', 'Microsoft YaHei'],
+  ['song', '宋体 / 明体', '"Songti SC","STSong","Noto Serif SC","SimSun",serif', 'Songti SC'],
+  ['kai', '楷体', '"Kaiti SC","STKaiti","KaiTi",serif', 'Kaiti SC']
 ];
 
 const UNIT = {
@@ -348,9 +349,11 @@ function initPanel() {
 
   const sel = $('#fontSel');
   FONTS.forEach(f => {
+    // 触屏 iOS 设备不展示 Windows 专属的「微软雅黑」重复项
+    if (IS_TOUCH && f[0] === 'yahei') return;
     const o = document.createElement('option');
     o.value = f[0];
-    const ok = document.fonts && document.fonts.check ? document.fonts.check('16px "' + f[3] + '"') : true;
+    const ok = IS_TOUCH ? true : (document.fonts && document.fonts.check ? document.fonts.check('16px "' + f[3] + '"') : true);
     o.textContent = f[1] + (ok ? '' : '（未安装）');
     o.style.fontFamily = f[2];
     sel.appendChild(o);
@@ -1973,10 +1976,10 @@ function renderBookCard(b) {
   const cov = b.cover
     ? `<div class="fallback">${esc(b.title).slice(0, 26)}</div><img class="cov-img" src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt="" loading="lazy" decoding="async" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`
     : `<div class="fallback">${esc(b.title).slice(0, 30)}</div>`;
-  const offlineBadge = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE && b.cached)
-    ? `<span class="tag-offline" title="已缓存到本机，断网可读">离线</span>` : '';
+  const offlineMeta = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE && b.cached)
+    ? `<span class="meta-offline">已缓存</span>` : '';
   return `<div class="card${picked.has(b.id) ? ' picked' : ''}${b.pinned ? ' pinned' : ''}" data-id="${esc(b.id)}">
-    <div class="cover">${cov}<span class="tag">${kindName}</span>${offlineBadge}
+    <div class="cover">${cov}<span class="tag">${kindName}</span>
       ${picking ? `<span class="tick">${picked.has(b.id) ? '✓' : ''}</span>` : `
       <button class="pin${b.pinned ? ' on' : ''}" title="${b.pinned ? '取消置顶' : '置顶到书架最前'}" aria-label="${b.pinned ? '取消置顶' : '置顶'}"><svg viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l1 7 3 2v2H5v-2l3-2z"/></svg></button>
       <button class="more" title="改名 / 重新关联源文件">⋯</button>
@@ -1987,6 +1990,7 @@ function renderBookCard(b) {
     ${b.author ? `<div class="by">${esc(b.author)}</div>` : ''}
     <div class="meta">
       <span>${b.chars > 9999 ? Math.round(b.chars / 10000) + ' 万字' : b.chars + ' 字'}</span>
+      ${offlineMeta}
       ${b.pages ? `<span>${b.pages} 页</span>` : ''}
       ${b.notes ? `<span>${b.notes} 条笔记</span>` : ''}
     </div>
