@@ -2106,7 +2106,6 @@ function renderBookCard(b) {
       ${b.pages ? `<span>${b.pages} 页</span>` : ''}
       ${b.notes ? `<span>${b.notes} 条笔记</span>` : ''}
     </div>
-    <div class="bar"><i style="width:${b.progress || 0}%"></i></div>
   </div>`;
 }
 

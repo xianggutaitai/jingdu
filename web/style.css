@@ -193,11 +193,10 @@ html[data-view="library"] #reader:not(.book-closing-layer){ display:none }
 }
 .cover img{ width:100%; height:100%; object-fit:cover; display:block }
 .cover .fallback{ padding:1.1em; text-align:center; font-family:"Songti SC","STSong","Noto Serif SC",serif; font-size:.92em; line-height:1.55; color:var(--fg); opacity:.82 }
-.card h3{ font-size:.95em; font-weight:500; margin:.72em 0 .16em; line-height:1.45 }
-.card .by{ font-size:.8em; color:var(--muted); opacity:.88 }
-.card .meta{ font-size:.74em; color:var(--muted); opacity:.78; margin-top:.28em; display:flex; gap:.5em; flex-wrap:wrap }
-.card .bar{ height:1.5px; background:color-mix(in srgb, var(--line) 65%, transparent); border-radius:2px; margin-top:.48em; overflow:hidden; opacity:.55 }
-.card .bar i{ display:block; height:100%; background:var(--accent) }
+.card h3{ font-size:1.15em; font-weight:600; margin:.76em 0 .22em; line-height:1.46 }
+.card .by{ font-size:.82em; color:var(--muted); opacity:.88 }
+.card .meta{ font-size:.76em; color:var(--muted); opacity:.78; margin-top:.28em; display:flex; gap:.5em; flex-wrap:wrap }
+.card .bar{ display:none !important }
 .card .del{ position:absolute; top:.4em; right:.4em; background:rgba(24,22,20,.48); backdrop-filter:blur(4px); color:#fff; width:1.7em; height:1.7em; border-radius:50%; opacity:0; transition:opacity var(--dur); line-height:1 }
 .card:hover .del{ opacity:1 }
 .card .tag{ position:absolute; top:.45em; left:.45em; background:rgba(24,22,20,.42); backdrop-filter:blur(4px); color:rgba(255,255,255,.9); font-size:.64em; padding:.14em .42em; border-radius:4px; letter-spacing:.05em; opacity:0; transition:opacity var(--dur) }
