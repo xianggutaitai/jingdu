@@ -21,9 +21,10 @@
   const PREF_KEY = 'jingdu.tts.prefs.v5';
   const MIGRATE_MSEDGE_KEY = 'jingdu.tts.migratedMsEdge.v14';
   const MODEL_CACHE_KEY = 'jingdu.tts.gmodels.v2';
-  const TTS_IDB_NAME = 'jingdu-tts-audio-v1';
+  const TTS_IDB_OLD_NAME = 'jingdu-tts-audio-v1';
+  const TTS_IDB_NAME = 'jingdu-tts-audio-v2';
   const TTS_IDB_STORE = 'clips';
-  const TTS_IDB_MAX = 120;
+  const TTS_IDB_MAX = 140;
   const VALID_PROVIDERS = ['msedge', 'azure', 'google', 'gcloud', 'custom'];
 
   const VOICE_STYLES = [
@@ -204,11 +205,12 @@
     }
   }
 
-  /* ══════════════ IndexedDB 本地持久化音频缓存 ══════════════ */
+  /* ══════════════ IndexedDB 本地持久化音频缓存（ArrayBuffer 二进制直存，彻底规避 iOS Safari Stale-Blob 操作不支持 Bug） ══════════════ */
   let ttsDbPromise = null;
   function openTtsCacheDB() {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null);
     if (ttsDbPromise) return ttsDbPromise;
+    try { indexedDB.deleteDatabase(TTS_IDB_OLD_NAME); } catch { }
     ttsDbPromise = new Promise(resolve => {
       try {
         const req = indexedDB.open(TTS_IDB_NAME, 1);
@@ -227,6 +229,23 @@
     return ttsDbPromise;
   }
 
+  function isValidAudioBytes(u8) {
+    if (!u8 || u8.byteLength < 256) return false;
+    // MP3 frame sync (0xFF 0xE0..0xFF) or ID3v2 ('ID3') or WAV ('RIFF') or Ogg ('OggS')
+    if (u8[0] === 0xFF && (u8[1] & 0xE0) === 0xE0) return true;
+    if (u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) return true;
+    if (u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46) return true;
+    if (u8[0] === 0x4F && u8[1] === 0x67 && u8[2] === 0x67 && u8[3] === 0x53) return true;
+    return false;
+  }
+
+  function detectAudioMime(u8, fallback = 'audio/mpeg') {
+    if (!u8 || u8.byteLength < 4) return fallback;
+    if (u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46) return 'audio/wav';
+    if (u8[0] === 0x4F && u8[1] === 0x67 && u8[2] === 0x67 && u8[3] === 0x53) return 'audio/ogg';
+    return 'audio/mpeg';
+  }
+
   async function idbGetAudioBlob(cacheKey) {
     const db = await openTtsCacheDB();
     if (!db) return null;
@@ -234,7 +253,17 @@
       try {
         const tx = db.transaction(TTS_IDB_STORE, 'readonly');
         const req = tx.objectStore(TTS_IDB_STORE).get(cacheKey);
-        req.onsuccess = () => resolve(req.result?.blob || null);
+        req.onsuccess = () => {
+          const rec = req.result;
+          if (rec?.ab && rec.ab.byteLength >= 256) {
+            const u8 = new Uint8Array(rec.ab);
+            if (isValidAudioBytes(u8)) {
+              resolve(new Blob([rec.ab], { type: rec.mime || detectAudioMime(u8) }));
+              return;
+            }
+          }
+          resolve(null);
+        };
         req.onerror = () => resolve(null);
       } catch {
         resolve(null);
@@ -246,17 +275,20 @@
     const db = await openTtsCacheDB();
     if (!db || !blob) return;
     try {
+      const ab = await blob.arrayBuffer();
+      const u8 = new Uint8Array(ab);
+      if (!isValidAudioBytes(u8)) return;
+      const mime = detectAudioMime(u8, blob.type || 'audio/mpeg');
       await new Promise(resolve => {
         const tx = db.transaction(TTS_IDB_STORE, 'readwrite');
         const st = tx.objectStore(TTS_IDB_STORE);
-        st.put({ k: cacheKey, blob, ts: Date.now() });
-        const allReq = st.getAll();
+        st.put({ k: cacheKey, ab, mime, ts: Date.now() });
+        const allReq = st.getAllKeys();
         allReq.onsuccess = () => {
-          const list = allReq.result || [];
-          if (list.length > TTS_IDB_MAX) {
-            list.sort((a, b) => (a.ts || 0) - (b.ts || 0));
-            const delCount = list.length - TTS_IDB_MAX;
-            for (let i = 0; i < delCount; i++) st.delete(list[i].k);
+          const keys = allReq.result || [];
+          if (keys.length > TTS_IDB_MAX) {
+            const delCount = keys.length - TTS_IDB_MAX;
+            for (let i = 0; i < delCount; i++) st.delete(keys[i]);
           }
         };
         tx.oncomplete = () => resolve();
@@ -1187,36 +1219,46 @@
       .trim();
   }
 
+  function hasSpeakableChars(s) {
+    return /[\u4e00-\u9fffA-Za-z0-9]/.test(String(s || ''));
+  }
+
   function splitParagraphSentences(text, maxLen = 64) {
-    if (text.length <= maxLen) return [text];
+    if (text.length <= maxLen) return hasSpeakableChars(text) ? [text] : [];
     const parts = text.split(/(?<=[。！？；!?;…])\s*/).filter(Boolean);
     const out = [];
     let cur = '';
+    const pushIfSpeakable = s => {
+      const t = String(s || '').trim();
+      if (!t) return;
+      if (hasSpeakableChars(t)) out.push(t);
+      else if (out.length) out[out.length - 1] += t;
+    };
     for (const p of parts) {
       if (p.length > maxLen) {
-        if (cur.trim()) { out.push(cur.trim()); cur = ''; }
+        if (cur.trim()) { pushIfSpeakable(cur); cur = ''; }
         const clauses = p.split(/(?<=[，、：,:])\s*/).filter(Boolean);
         for (const cl of clauses) {
           if (cur && (cur.length + cl.length) > maxLen) {
-            out.push(cur.trim());
+            pushIfSpeakable(cur);
             cur = cl;
           } else {
             cur += cl;
           }
         }
-        if (cur.trim()) { out.push(cur.trim()); cur = ''; }
+        if (cur.trim()) { pushIfSpeakable(cur); cur = ''; }
       } else if (cur && (cur.length + p.length) > maxLen) {
-        out.push(cur.trim());
+        pushIfSpeakable(cur);
         cur = p;
       } else {
         cur += p;
       }
     }
-    if (cur.trim()) out.push(cur.trim());
-    return out.length ? out : [text.slice(0, maxLen)];
+    if (cur.trim()) pushIfSpeakable(cur);
+    return out.length ? out : (hasSpeakableChars(text) ? [text.slice(0, maxLen)] : []);
   }
 
-  // 渐进式阶梯切分：首句切出 8～15 字极短冲刺句（~0.4s 极速出声），次句切出 ~26 字缓冲桥，后续维持 64 字自然句并 3 路超前预取！
+  // 渐进式阶梯切分：首句切出 8～15 字极短冲刺句，次句切出 ~26 字缓冲桥，且保证每段均含有效可读字词！
   function graduatedSplitAt(units, startIdx) {
     const u = units[startIdx];
     if (!u || u.text.length <= 15) return;
@@ -1230,11 +1272,11 @@
       first = u.text.slice(0, 13).trim();
       rest = u.text.slice(13).trim();
     }
-    if (!rest) return;
+    if (!rest || !hasSpeakableChars(first) || !hasSpeakableChars(rest)) return;
     const replacement = [{ paraEl: u.paraEl, paraIdx: u.paraIdx, text: first }];
     if (rest.length > 32) {
       const m2 = rest.match(/^(.{12,30}?[，、。！？；：,.;!?…])\s*(.+)$/);
-      if (m2 && m2[2].trim()) {
+      if (m2 && m2[2].trim() && hasSpeakableChars(m2[1]) && hasSpeakableChars(m2[2])) {
         replacement.push(
           { paraEl: u.paraEl, paraIdx: u.paraIdx, text: m2[1].trim() },
           { paraEl: u.paraEl, paraIdx: u.paraIdx, text: m2[2].trim() }
@@ -1354,11 +1396,14 @@
   }
 
   function registerBlobUrl(cacheKey, blob) {
-    const url = URL.createObjectURL(blob);
+    const safeBlob = (blob && blob.type && /^audio\//i.test(blob.type))
+      ? blob
+      : new Blob([blob], { type: 'audio/mpeg' });
+    const url = URL.createObjectURL(safeBlob);
     state.blobUrls.push({ key: cacheKey, url });
-    if (state.blobUrls.length > 48) {
+    while (state.blobUrls.length > 160) {
       const evicted = state.blobUrls.shift();
-      if (evicted) {
+      if (evicted && evicted.url !== audio.src) {
         state.prefetchCache.delete(evicted.key);
         try { URL.revokeObjectURL(evicted.url); } catch { }
       }
@@ -1722,22 +1767,18 @@
     syncProgressUI();
   }
 
-  /* ══════════════ 微软 Edge 神经网络男声 5 节点高可用免配额云集群 ══════════════ */
+  /* ══════════════ 微软 Edge 神经网络男声 4 节点纯净音频高可用集群（严验 MP3 帧头，杜绝坏包） ══════════════ */
   const EDGE_CLOUD_NODES = [
-    { host: 'innoai-edge-tts-text-to-speech.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
-    { host: 'othmanbatman-edge-tts-text-to-speech.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
-    { host: 'luongsosad-edge-tts.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
-    { host: 'innoai-edge-tts-text-to-speech-api.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
-    { host: 'aheedsajid-edge-tts.hf.space', prefix: '/gradio_api', ep: 'predict', fmt: 'short' },
+    { host: 'innoai-edge-tts-text-to-speech.hf.space', prefix: '/gradio_api', ep: 'tts_interface' },
+    { host: 'othmanbatman-edge-tts-text-to-speech.hf.space', prefix: '/gradio_api', ep: 'tts_interface' },
+    { host: 'luongsosad-edge-tts.hf.space', prefix: '/gradio_api', ep: 'tts_interface' },
+    { host: 'innoai-edge-tts-text-to-speech-api.hf.space', prefix: '/gradio_api', ep: 'tts_interface' },
   ];
   const edgeNodeCooldownUntil = new Map();
   let edgeNodeCursor = 0;
 
-  async function callSingleEdgeNode(node, text, styleObj, signal) {
-    const dataArgs = node.fmt === 'short'
-      ? [text, prefs.apiCustomVoice || styleObj.edgeShort, 0]
-      : [text, prefs.apiCustomVoice || styleObj.edgeFull, styleObj.edgeRate ?? 0, styleObj.edgePitch ?? -2];
-
+  async function callSingleEdgeNodeBlob(node, text, styleObj, signal) {
+    const dataArgs = [text, prefs.apiCustomVoice || styleObj.edgeFull, styleObj.edgeRate ?? 0, styleObj.edgePitch ?? -2];
     const base = `https://${node.host}${node.prefix}/call/${node.ep}`;
     const r1 = await fetch(base, {
       method: 'POST',
@@ -1752,6 +1793,7 @@
     const r2 = await fetch(`${base}/${j1.event_id}`, { signal });
     if (!r2.ok) throw new Error(`Edge node ${node.host} SSE HTTP ${r2.status}`);
     const sse = await r2.text();
+    let mp3Url = '';
     for (const line of sse.split(/\r?\n/)) {
       if (!line.startsWith('data:')) continue;
       const rawJson = line.slice(5).trim();
@@ -1761,37 +1803,50 @@
       if (Array.isArray(arr)) {
         const hit = arr.find(x => x && typeof x === 'object' && (x.url || x.path));
         if (hit) {
-          if (hit.url && /^https?:\/\//i.test(hit.url)) return hit.url;
-          const rel = hit.url || `${node.prefix}/file=${hit.path}`;
-          return rel.startsWith('http') ? rel : `https://${node.host}${rel.startsWith('/') ? '' : '/'}${rel}`;
+          if (hit.url && /^https?:\/\//i.test(hit.url)) {
+            mp3Url = hit.url;
+          } else {
+            const rel = hit.url || `${node.prefix}/file=${hit.path}`;
+            mp3Url = rel.startsWith('http') ? rel : `https://${node.host}${rel.startsWith('/') ? '' : '/'}${rel}`;
+          }
+          break;
         }
       }
     }
-    throw new Error(`Edge node ${node.host} returned empty audio`);
+    if (!mp3Url) throw new Error(`Edge node ${node.host} returned empty audio`);
+
+    const rAudio = await fetch(mp3Url, { signal });
+    if (!rAudio.ok) throw new Error(`Edge MP3 HTTP ${rAudio.status}`);
+    const ab = await rAudio.arrayBuffer();
+    const u8 = new Uint8Array(ab);
+    if (!isValidAudioBytes(u8)) {
+      throw new Error(`Edge node ${node.host} returned invalid non-MP3 payload`);
+    }
+    return new Blob([ab], { type: detectAudioMime(u8, 'audio/mpeg') });
   }
 
-  async function requestMsEdgeCloudAudioUrl(text, styleObj, signal, isUrgent = false) {
+  async function requestMsEdgeCloudAudioBlob(text, styleObj, signal, isUrgent = false) {
     const now = Date.now();
     const healthy = EDGE_CLOUD_NODES.filter(n => (edgeNodeCooldownUntil.get(n.host) || 0) <= now);
     const pool = healthy.length ? healthy : EDGE_CLOUD_NODES;
 
-    // 首句起播 / 拖动跳转时并发竞速前 2 个健康节点，谁先返回 MP3 直链立刻开播，并中止较慢分支！
+    // 首句起播 / 拖动跳转时并发竞速前 2 个健康节点，谁先返回经过字节头校验的纯净 MP3 Blob 立刻开播！
     if (isUrgent && pool.length >= 2) {
       const pair = [pool[0], pool[1]];
       const branchCtrls = pair.map(() => new AbortController());
       const onParentAbort = () => branchCtrls.forEach(c => { try { c.abort(); } catch { } });
       signal?.addEventListener('abort', onParentAbort, { once: true });
       try {
-        const winnerUrl = await Promise.any(pair.map((nd, idx) =>
-          callSingleEdgeNode(nd, text, styleObj, branchCtrls[idx].signal).then(url => {
+        const winnerBlob = await Promise.any(pair.map((nd, idx) =>
+          callSingleEdgeNodeBlob(nd, text, styleObj, branchCtrls[idx].signal).then(blob => {
             branchCtrls.forEach((c, j) => { if (j !== idx) { try { c.abort(); } catch { } } });
-            return url;
+            return blob;
           }).catch(err => {
             if (err?.name !== 'AbortError') edgeNodeCooldownUntil.set(nd.host, Date.now() + 75000);
             throw err;
           })
         ));
-        return winnerUrl;
+        return winnerBlob;
       } catch {
         if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
       } finally {
@@ -1805,7 +1860,7 @@
       if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
       const nd = pool[(startOffset + i) % pool.length];
       try {
-        return await callSingleEdgeNode(nd, text, styleObj, signal);
+        return await callSingleEdgeNodeBlob(nd, text, styleObj, signal);
       } catch (err) {
         if (err?.name === 'AbortError') throw err;
         lastErr = err;
@@ -1873,28 +1928,10 @@
       }
       if (sig.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
 
-      if (cfg.kind === 'msedge-cloud') {
-        const directMp3Url = await requestMsEdgeCloudAudioUrl(text, styleObj, sig, isUrgent);
-        state.inflightControllers.delete(ctrl);
-        if (isUrgent) {
-          // 首句直接把云端 MP3 直链喂给 <audio> 立即出声（省去二次下载等待！），同时后台异步落盘至 IndexedDB
-          fetch(directMp3Url).then(r => r.ok ? r.blob() : null).then(b => {
-            if (b && b.size > 128) {
-              idbPutAudioBlob(cacheKey, b).catch(() => {});
-              state.prefetchCache.set(cacheKey, Promise.resolve(registerBlobUrl(cacheKey, b)));
-            }
-          }).catch(() => {});
-          return directMp3Url;
-        }
-        const rBlob = await fetch(directMp3Url, { signal: sig });
-        if (!rBlob.ok) throw new Error('Edge MP3 HTTP ' + rBlob.status);
-        const freshEdgeBlob = await rBlob.blob();
-        idbPutAudioBlob(cacheKey, freshEdgeBlob).catch(() => {});
-        return registerBlobUrl(cacheKey, freshEdgeBlob);
-      }
-
       let freshBlob;
-      if (cfg.kind === 'google-gemini') {
+      if (cfg.kind === 'msedge-cloud') {
+        freshBlob = await requestMsEdgeCloudAudioBlob(text, styleObj, sig, isUrgent);
+      } else if (cfg.kind === 'google-gemini') {
         freshBlob = await requestGoogleGeminiAudioBlob(text, cfg.key, styleObj, sig);
       } else if (cfg.kind === 'google-cloud') {
         freshBlob = await requestGoogleCloudAudioBlob(text, pickNextGoogleKey(cfg.key, true), styleObj, sig);
@@ -2275,6 +2312,7 @@
       }
       await audio.play();
       audioUnlocked = true;
+      state.consecutiveStreamErrs = 0;
       state.loading = false;
       state.playing = true;
       syncAllPlayerUI();
@@ -2283,10 +2321,23 @@
     } catch (err) {
       if (err?.name === 'AbortError') return;
       if (!state.active || session !== state.session) return;
-      const isAutoplayGate = err?.name === 'NotAllowedError' || /didn't interact|not allowed/i.test(String(err?.message || ''));
-      if (!isAutoplayGate) {
-        toast(humanizeTtsError(err?.message), 4200);
+      const errMsg = String(err?.message || '');
+      const isAutoplayGate = err?.name === 'NotAllowedError' || /didn't interact|not allowed/i.test(errMsg);
+      if (isAutoplayGate) {
+        state.playing = false;
+        state.loading = false;
+        syncAllPlayerUI();
+        return;
       }
+      // 偶发单句解码异常（如 NotSupportedError / 特殊外文符号合成空包）时，自动清掉该句缓存并无感跳读下一句，绝不弹窗断播！
+      if (cfg) state.prefetchCache.delete(getCacheKeyFor(cfg, prefs.voice, unit.text));
+      state.consecutiveStreamErrs = (state.consecutiveStreamErrs || 0) + 1;
+      if (state.consecutiveStreamErrs <= 3 && state.idx + 1 < state.units.length) {
+        state.idx++;
+        playCurrentStreamUnit(session, 0);
+        return;
+      }
+      toast(humanizeTtsError(errMsg), 3600);
       state.playing = false;
       state.loading = false;
       syncAllPlayerUI();
