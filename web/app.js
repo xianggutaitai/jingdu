@@ -1325,12 +1325,25 @@ function toggleBookmark() {
   touchNotes(); renderMarks(); toast('已加书签');
 }
 
+function updateMarkBtnState() {
+  const btn = $('#btnMark');
+  if (!btn) return;
+  if (!book || H.dataset.view !== 'reader') {
+    btn.classList.remove('on');
+    return;
+  }
+  const a = currentAnchor();
+  const hasNear = !!(a && notes.some(n => n.mark && n.ch === a.ch && Math.abs(n.start - a.off) < 500));
+  btn.classList.toggle('on', hasNear);
+}
+
 function renderMarks() {
   const marks = notes.filter(n => n.mark).sort((a, b) => a.ch - b.ch || a.start - b.start);
   const cnt = $('#markCount');
   if (cnt) cnt.textContent = marks.length;
   paintMarks($('#markList'), marks, false);
   paintMarks($('#markPanel'), marks, true);
+  updateMarkBtnState();
 }
 
 function paintMarks(box, marks, full) {
@@ -1654,6 +1667,7 @@ function updateScrollStatus() {
   const sp = book.spine[a.ch];
   $('#stChapter').textContent = (sp ? sp.title : '') + (book.kind && book.kind.startsWith('pdf') ? nearestPage() : '');
   updateTocCurrent(a.ch);
+  updateMarkBtnState();
 }
 
 window.addEventListener('scroll', () => {
@@ -2071,6 +2085,9 @@ function renderBookCard(b) {
   }
   const offlineMeta = (isStandalone && b.cached)
     ? `<span class="meta-offline">已缓存</span>` : '';
+  const cachedTitleBadge = (isStandalone && b.cached)
+    ? `<span class="cached-mark" title="已缓存" aria-label="已缓存"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.35"/><path d="M5.15 8.15l1.9 1.9 3.8-3.9"/></svg></span>`
+    : '';
   return `<div class="card${picked.has(b.id) ? ' picked' : ''}${b.pinned ? ' pinned' : ''}" data-id="${esc(b.id)}">
     <div class="cover">${cov}<span class="tag">${kindName}</span>
       ${picking ? `<span class="tick">${picked.has(b.id) ? '✓' : ''}</span>` : `
@@ -2079,7 +2096,7 @@ function renderBookCard(b) {
       <button class="del" title="移到回收站">✕</button>`}
       ${b.srcOk === false ? '<span class="warn-src">源文件失联</span>' : ''}
     </div>
-    <h3 title="${esc(cleanTitle)}">${b.pinned ? '<span class="pin-label">置顶 · </span>' : ''}${esc(cleanTitle)}</h3>
+    <h3 title="${esc(cleanTitle)}">${b.pinned ? '<span class="pin-label">置顶 · </span>' : ''}${cachedTitleBadge}${esc(cleanTitle)}</h3>
     ${b.author ? `<div class="by">${esc(b.author)}</div>` : ''}
     <div class="meta">
       <span>${b.chars > 9999 ? Math.round(b.chars / 10000) + ' 万字' : b.chars + ' 字'}</span>

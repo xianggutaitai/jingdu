@@ -1740,8 +1740,11 @@
   }
 
   function syncAllPlayerUI() {
+    const isThisBookSpeaking = state.active && isReaderShowingAudioBook();
     const topBtn = document.getElementById('btnTts');
-    if (topBtn) topBtn.classList.toggle('on', state.active && isReaderShowingAudioBook());
+    if (topBtn) topBtn.classList.toggle('on', isThisBookSpeaking);
+    const mbBtn = document.getElementById('mbTts');
+    if (mbBtn) mbBtn.classList.toggle('on', isThisBookSpeaking);
 
     document.documentElement.dataset.tts = (state.active && !state.pageOpen) ? '1' : '0';
 
@@ -2863,19 +2866,24 @@
       }
     });
 
+    const onReaderTtsClick = () => {
+      unlockAudioOnUserGesture();
+      triggerHaptic(15);
+      if (typeof closePanels === 'function') closePanels();
+      H.dataset.chrome = '0';
+      if (state.active && isReaderShowingAudioBook()) {
+        openPlayerPage();
+      } else {
+        startTTSFromElement(null, false, true);
+      }
+    };
     if (topBtn) {
       topBtn.hidden = false;
-      topBtn.onclick = () => {
-        unlockAudioOnUserGesture();
-        triggerHaptic(15);
-        if (typeof closePanels === 'function') closePanels();
-        H.dataset.chrome = '0';
-        if (state.active && isReaderShowingAudioBook()) {
-          openPlayerPage();
-        } else {
-          startTTSFromElement(null, false, true);
-        }
-      };
+      topBtn.onclick = onReaderTtsClick;
+    }
+    const mbTtsBtn = document.getElementById('mbTts');
+    if (mbTtsBtn) {
+      mbTtsBtn.onclick = onReaderTtsClick;
     }
 
     const bind = (id, fn) => {

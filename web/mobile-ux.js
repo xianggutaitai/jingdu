@@ -293,7 +293,6 @@
       });
     });
     bind('mbNotes', () => openPanel('drawerNotes'));
-    bind('mbMark', () => openPanel('drawerMarks'));
     bind('mbNight', toggleDayNight);
     bind('mbType', () => {
       syncPadSliderRange();
@@ -749,7 +748,6 @@
       <div class="book-sheet-actions">
         <button type="button" class="btn" id="bsReadNow">${b.progress > 0 ? '继续阅读' : '开始阅读'}</button>
         <button type="button" class="btn ghost" id="bsTogglePin">${b.pinned ? '取消书架置顶' : '置顶到书架最前'}</button>
-        ${isStandalone && !isCached ? `<button type="button" class="btn ghost" id="bsDownloadOffline">离线缓存整本书到手机</button>` : ''}
       </div>
     `);
     if (typeof window.hydrateAllBookImages === 'function') window.hydrateAllBookImages();
@@ -769,17 +767,6 @@
         await loadLibrary();
         toast(want ? '已置顶到书架最前' : '已取消置顶');
       } catch (err) { toast(err.message); }
-    };
-
-    const dlBtn = document.getElementById('bsDownloadOffline');
-    if (dlBtn) dlBtn.onclick = async () => {
-      closeModal();
-      try {
-        if (typeof window.ensureMobileBookCached === 'function') {
-          await window.ensureMobileBookCached(b.id);
-          toast('已离线缓存到手机本机');
-        }
-      } catch (err) { toast(err.message || '下载失败'); }
     };
   }
 

@@ -17,7 +17,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="icon" type="image/png" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="manifest" href="./manifest.json"/>
-<link rel="stylesheet" href="./web/style.css?v=17"/>
+<link rel="stylesheet" href="./web/style.css?v=18"/>
 <link rel="stylesheet" href="./web/share-card.css"/>
 </head>
 <body>
@@ -30,10 +30,6 @@
       <input id="libSearch" class="inp" type="search" placeholder="搜书名、作者…"/>
       <button id="btnGlobalSearch" class="lib-ic-btn" title="在所有书的正文里搜索" aria-label="全库搜正文">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
-      </button>
-      <button id="btnCloud" class="lib-ic-btn" title="Google 云盘双端同步与离线管理" aria-label="云同步">
-        <svg viewBox="0 0 24 24"><path d="M6.5 18.5h11a4 4 0 0 0 .5-7.97A5.5 5.5 0 0 0 7.3 9.3a4.6 4.6 0 0 0-.8 9.2z"/></svg>
-        <span class="cloud-dot off"></span>
       </button>
       <button id="btnTrash" class="lib-ic-btn" title="回收站" aria-label="回收站">
         <svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 3.5h5M6.5 7l.9 12a1.6 1.6 0 0 0 1.6 1.5h6a1.6 1.6 0 0 0 1.6-1.5L17.5 7"/></svg>
@@ -129,14 +125,14 @@
       <button class="ic" id="btnTts" title="磁性男声朗读 (L)" aria-label="听书">
         <svg viewBox="0 0 24 24"><path d="M4 13v-1a8 8 0 0116 0v1"/><rect x="3" y="13" width="4" height="7" rx="1.8"/><rect x="17" y="13" width="4" height="7" rx="1.8"/></svg>
       </button>
+      <button class="ic" id="btnMark" title="书签 (B)" aria-label="书签">
+        <svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/></svg>
+      </button>
       <button class="ic" id="btnSearch" title="搜索全书 (Ctrl+F)" aria-label="搜索">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L21 21"/></svg>
       </button>
       <button class="ic" id="btnNotes" title="笔记 (N)" aria-label="笔记">
         <svg viewBox="0 0 24 24"><path d="M4 19.5L5 15 16.5 3.5a2.1 2.1 0 013 3L8 18l-4 1.5z"/><path d="M14.5 5.5l3 3"/></svg>
-      </button>
-      <button class="ic" id="btnMark" title="书签 (B)" aria-label="书签">
-        <svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/></svg>
       </button>
       <button class="ic strong" id="btnType" title="排版 (S)" aria-label="排版">Aa</button>
     </div>
@@ -174,9 +170,9 @@
         <svg viewBox="0 0 24 24"><path d="M4 19.5L5 15 16.5 3.5a2.1 2.1 0 013 3L8 18l-4 1.5z"/><path d="M14.5 5.5l3 3"/></svg>
         <span>笔记</span>
       </button>
-      <button type="button" class="mb-tab" id="mbMark">
-        <svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/></svg>
-        <span>书签</span>
+      <button type="button" class="mb-tab" id="mbTts">
+        <svg viewBox="0 0 24 24"><path d="M4 13v-1a8 8 0 0116 0v1"/><rect x="3" y="13" width="4" height="7" rx="1.8"/><rect x="17" y="13" width="4" height="7" rx="1.8"/></svg>
+        <span>朗读</span>
       </button>
       <button type="button" class="mb-tab" id="mbNight">
         <svg viewBox="0 0 24 24"><path d="M20.5 14.5A8.5 8.5 0 019.5 3.5a8.5 8.5 0 1011 11z"/></svg>
@@ -649,7 +645,7 @@
   </div>
 </div>
 
-<script src="./web/cloud.js?v=16"></script>
+<script src="./web/cloud.js?v=18"></script>
 <script src="./web/share-card.js"></script>
 <script src="./web/editor.js"></script>
 <script src="./web/image-editor.js"></script>
@@ -659,9 +655,9 @@
 <script src="./web/backups.js"></script>
 <script src="./web/navigation.js"></script>
 <script src="./web/import-preview.js"></script>
-<script src="./web/app.js?v=17"></script>
-<script src="./web/tts.js?v=17"></script>
+<script src="./web/app.js?v=18"></script>
+<script src="./web/tts.js?v=18"></script>
 <script src="./web/mobile-import.js?v=10"></script>
-<script src="./web/mobile-ux.js?v=17"></script>
+<script src="./web/mobile-ux.js?v=18"></script>
 </body>
 </html>

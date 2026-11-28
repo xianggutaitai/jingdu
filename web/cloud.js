@@ -2106,29 +2106,13 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
         ${auth ? `
         <hr class="cloud-hr"/>
-        <h4 class="cloud-sec-title">整书离线缓存（地铁 / 飞行模式无网畅读）</h4>
-        <p class="muted" style="font-size:.86em;margin:.3em 0 .8em">
-          本机已离线缓存 <b>${cachedCount} / ${totalBooks}</b> 本书。点开任意书也会自动整本缓存。
+        <p class="muted" style="font-size:.86em;margin:.2em 0 .75em">
+          本机已离线缓存 <b>${cachedCount} / ${totalBooks}</b> 本书（点开任意书即自动整本缓存）。
         </p>
-        <div id="batchCacheBox">
-          ${uncachedBooks.length ? `
-            <button class="btn tiny" id="mCacheAllBtn">一键离线缓存剩余 ${uncachedBooks.length} 本（共 ${fmtMB(uncachedBytes)}）</button>
-          ` : `<span class="muted" style="font-size:.88em">✓ 全部书籍均已离线缓存在手机本机</span>`}
-          <button class="btn tiny ghost" id="mOpenCachePanel" style="margin-left:.4em">清理缓存…</button>
+        <div>
+          <button class="btn tiny ghost" id="mOpenCachePanel">清理缓存…</button>
           <button class="btn tiny ghost" id="mOpenTtsCfg" style="margin-left:.4em">听书引擎…</button>
         </div>
-        <div id="batchProgArea" hidden style="margin-top:.8em">
-          <div class="cloud-prog-bar"><i id="batchProgBar" style="width:0%"></i></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:.4em">
-            <span class="muted" id="batchProgText" style="font-size:.84em">准备中…</span>
-            <button class="btn tiny ghost" id="batchStopBtn">停止</button>
-          </div>
-        </div>
-        <hr class="cloud-hr"/>
-        <h4 class="cloud-sec-title">打开微信聊天里的书（EPUB / PDF / Word / TXT）</h4>
-        <p class="muted" style="font-size:.85em;margin:.3em 0 0;line-height:1.68">
-          在微信点开文件 → 右上角 <b>···</b>（或「用其他应用打开」）→ <b>存储到“文件”</b>，回到静读点右上角「<b>导入</b>」即可本机重排阅读，并自动同步回电脑书架。
-        </p>
         <hr class="cloud-hr"/>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <span class="muted" style="font-size:.84em">更换云盘账号或重新配对</span>
@@ -2136,7 +2120,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         </div>
         ` : `
         <hr class="cloud-hr"/>
-        <p class="muted" style="font-size:.88em">粘贴电脑端静读「云同步」里生成的 <code>JDP1.</code> 配对码：</p>
+        <p class="muted" style="font-size:.88em">粘贴电脑端静读生成的 <code>JDP1.</code> 配对码：</p>
         <div class="cloud-pair-row">
           <input id="mPairInp" class="inp" type="password" placeholder="JDP1.…"/>
           <button class="btn tiny" id="mPairGo">连接</button>
@@ -2149,36 +2133,6 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     if (syncBtn) syncBtn.onclick = async () => {
       syncBtn.disabled = true; syncBtn.textContent = '同步中…';
       await syncStandaloneWithDrive({ silent: false });
-      openStandaloneCloudModal();
-    };
-
-    const cacheAllBtn = document.getElementById('mCacheAllBtn');
-    if (cacheAllBtn) cacheAllBtn.onclick = async () => {
-      cacheAllBtn.disabled = true;
-      const area = document.getElementById('batchProgArea');
-      const bar = document.getElementById('batchProgBar');
-      const txt = document.getElementById('batchProgText');
-      area.hidden = false;
-      cloudRuntime.batchAbort = false;
-      cloudRuntime.batchRunning = true;
-      document.getElementById('batchStopBtn').onclick = () => { cloudRuntime.batchAbort = true; };
-
-      let done = 0;
-      for (const b of uncachedBooks) {
-        if (cloudRuntime.batchAbort) break;
-        done++;
-        if (txt) txt.textContent = `正在缓存 (${done}/${uncachedBooks.length})：《${b.title.slice(0, 16)}》…`;
-        if (bar) bar.style.width = Math.round(((done - 1) / uncachedBooks.length) * 100) + '%';
-        try {
-          await ensureBookDownloadedOnDevice(b.id, false);
-        } catch (e) {
-          toast(`《${b.title}》缓存失败：${e.message}`, 3500);
-          break;
-        }
-      }
-      cloudRuntime.batchRunning = false;
-      if (typeof loadLibrary === 'function') await loadLibrary();
-      if (!cloudRuntime.batchAbort) toast('全部书籍已缓存到手机！');
       openStandaloneCloudModal();
     };
 
