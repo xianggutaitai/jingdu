@@ -433,7 +433,7 @@
       if (start.hadSel || nowSel) return;
 
       const hitInteractive = start.target?.closest?.(
-        'a, button, input, select, textarea, label, mark.hl, img, table, pre, #topbar, #mobileBar, #statusbar, .backjump, .cloud-jump-bar, .drawer'
+        'a, button, input, select, textarea, label, mark.hl, img, table, pre, #topbar, #mobileBar, #ttsBar, #statusbar, .backjump, .cloud-jump-bar, .drawer'
       );
       if (hitInteractive) return;
 

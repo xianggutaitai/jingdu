@@ -2098,6 +2098,64 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return true;
   };
   window.isMobileBookCached = bid => !IS_CLOUD_STANDALONE || cloudRuntime.cachedBookSet.has(bid);
+  const audioBlobUrlCache = new Map();
+
+  async function ensureAudioBundleUnpacked(bid) {
+    await ensureLocalStateLoaded();
+    const meta = (cloudRuntime.state.books || []).find(b => b.id === bid);
+    const syncedHash = await idbGet('kv', `audioHash:${bid}`).catch(() => '');
+    if (syncedHash && (!meta?.audioHash || syncedHash === meta.audioHash)) return true;
+    if (!meta?.audioFileId) return !!syncedHash;
+
+    toast('正在从 Google 云盘缓存本书磁性男声语音包…', 3000);
+    const buf = await driveDownloadBinary(meta.audioFileId, meta.audioSize);
+    const { manifest, dataStart, buffer } = parseJdbkBuffer(buf);
+    const items = [];
+    for (const f of (manifest.files || [])) {
+      const copied = buffer.slice(dataStart + f.offset, dataStart + f.offset + f.length);
+      const mime = f.mime || 'application/octet-stream';
+      items.push([`${bid}/${f.path}`, { blob: new Blob([copied], { type: mime }), mime }]);
+    }
+    const db = await openCloudDB();
+    await new Promise((res, rej) => {
+      const tx = db.transaction(['assets', 'kv'], 'readwrite');
+      const asStore = tx.objectStore('assets');
+      for (const [k, v] of items) asStore.put(v, k);
+      tx.objectStore('kv').put(meta.audioHash || 'ok', `audioHash:${bid}`);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+    return true;
+  }
+
+  window.hasCloudBookAudio = bid => {
+    const meta = (cloudRuntime.state?.books || []).find(b => b.id === bid);
+    return !!(meta && meta.audioFileId);
+  };
+
+  window.loadCloudChapterAudio = async (bid, chIdx) => {
+    const ok = await ensureAudioBundleUnpacked(bid);
+    if (!ok) return null;
+    const mp3Key = `${bid}/tts/${chIdx}.mp3`;
+    const cueKey = `${bid}/tts/${chIdx}.json`;
+    const mp3Rec = await idbGet('assets', mp3Key).catch(() => null);
+    if (!mp3Rec?.blob) return null;
+    let audioUrl = audioBlobUrlCache.get(mp3Key);
+    if (!audioUrl) {
+      audioUrl = URL.createObjectURL(mp3Rec.blob);
+      audioBlobUrlCache.set(mp3Key, audioUrl);
+    }
+    let cues = [];
+    const cueRec = await idbGet('assets', cueKey).catch(() => null);
+    if (cueRec?.blob) {
+      try {
+        const parsed = JSON.parse(await cueRec.blob.text());
+        cues = parsed.cues || [];
+      } catch { }
+    }
+    return { audioUrl, cues };
+  };
+
   window.hydrateAllBookImages = hydrateAllBookImages;
   window.triggerMobilePullSync = async () => {
     if (IS_CLOUD_STANDALONE) return syncStandaloneWithDrive({ silent: false });
