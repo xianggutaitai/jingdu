@@ -379,7 +379,8 @@ html[data-chrome="1"] .tts-bar{
 /* 手机端专属听书：桌面电脑端完全隐藏听书入口与浮条，保持桌面阅读界面纯粹极简 */
 @media (min-width:761px){
   html:not([data-cloud-standalone="1"]) #btnTts,
-  html:not([data-cloud-standalone="1"]) #ttsBar{
+  html:not([data-cloud-standalone="1"]) #ttsBar,
+  html:not([data-cloud-standalone="1"]) #ttsPop{
     display:none !important;
   }
 }
@@ -389,31 +390,90 @@ html:not([data-cloud-standalone="1"]) .mobile-only-btn{
 .tts-ic,.tts-main{
   display:inline-flex; align-items:center; justify-content:center;
   border-radius:50%; color:var(--fg); flex-shrink:0;
-  width:34px; height:34px; padding:0;
+  width:32px; height:32px; padding:0;
   transition:background .16s ease, transform .12s ease;
 }
 .tts-ic:hover{ background:color-mix(in srgb, var(--fg) 7%, transparent) }
 .tts-ic svg,.tts-main svg{
-  width:16px; height:16px; fill:none; stroke:currentColor;
+  width:15px; height:15px; fill:none; stroke:currentColor;
   stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;
 }
 .tts-main{
-  width:38px; height:38px;
+  width:36px; height:36px;
   background:var(--accent); color:#fff;
   box-shadow:0 3px 10px -3px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 .tts-main:active{ transform:scale(.94) }
 .tts-sep{
-  width:1px; height:16px; background:var(--line); margin:0 .15em; flex-shrink:0;
+  width:1px; height:15px; background:var(--line); margin:0 .1em; flex-shrink:0;
 }
 .tts-pill{
-  font-size:.8em; color:var(--fg); white-space:nowrap;
-  padding:.32em .62em; border-radius:999px;
+  font-size:.78em; color:var(--fg); white-space:nowrap;
+  padding:.32em .54em; border-radius:999px;
   background:color-mix(in srgb, var(--fg) 5.5%, transparent);
   font-variant-numeric:tabular-nums;
+  transition:background .15s ease, color .15s ease;
 }
 .tts-pill:hover{ color:var(--accent) }
-.tts-close{ color:var(--muted); font-size:.9em }
+.tts-pill.on{
+  background:color-mix(in srgb, var(--accent) 15%, transparent);
+  color:var(--accent); font-weight:600;
+}
+.tts-close{ color:var(--muted); font-size:.88em }
+
+/* 听书倍速滑块、嗓音直选与定时播完关闭毛玻璃浮卡 */
+.tts-pop{
+  position:fixed; left:50%; transform:translateX(-50%);
+  bottom:calc(env(safe-area-inset-bottom, 0px) + 4.9em); z-index:59;
+  width:min(22em, calc(100vw - 1.5em));
+  padding:.95em 1.05em; border-radius:18px;
+  background:color-mix(in srgb, var(--card) 95%, transparent);
+  backdrop-filter:blur(22px) saturate(1.35); -webkit-backdrop-filter:blur(22px) saturate(1.35);
+  border:1px solid color-mix(in srgb, var(--line) 88%, transparent);
+  box-shadow:0 14px 38px -10px rgba(18,14,10,.3);
+  display:flex; flex-direction:column; gap:.88em;
+  animation:calmViewFade .16s ease-out;
+}
+html[data-chrome="1"] .tts-pop{
+  bottom:calc(env(safe-area-inset-bottom, 0px) + 12.1em);
+}
+.tts-pop-sec{ display:flex; flex-direction:column; gap:.38em }
+.tts-pop-head{
+  display:flex; align-items:center; justify-content:space-between;
+  font-size:.8em; color:var(--muted);
+}
+.tts-pop-head b{ color:var(--accent); font-size:1.08em; font-variant-numeric:tabular-nums }
+.tts-pop-link{
+  font-size:.95em; color:var(--muted); padding:.1em .35em; border-radius:6px;
+}
+.tts-pop-link:active{ color:var(--accent) }
+.tts-voice-seg{
+  display:grid; grid-template-columns:repeat(3, 1fr); gap:.36em;
+}
+.tts-voice-seg button,
+.tts-timer-grid button{
+  padding:.42em .25em; border-radius:9px; font-size:.82em;
+  background:color-mix(in srgb, var(--fg) 5.2%, transparent);
+  color:var(--fg); border:1px solid transparent;
+  transition:all .15s ease;
+}
+.tts-voice-seg button.on,
+.tts-timer-grid button.on{
+  background:color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color:color-mix(in srgb, var(--accent) 45%, transparent);
+  color:var(--accent); font-weight:600;
+}
+#ttsSpeedRange{
+  width:100%; height:1.7em; margin:0; accent-color:var(--accent);
+  touch-action:pan-x;
+}
+.tts-speed-ticks{
+  display:flex; justify-content:space-between; padding:0 2px;
+  font-size:.68em; color:var(--muted); opacity:.78; font-variant-numeric:tabular-nums;
+}
+.tts-timer-grid{
+  display:grid; grid-template-columns:repeat(3, 1fr); gap:.36em;
+}
 .tts-spin{
   width:15px; height:15px; border-radius:50%;
   border:2px solid rgba(255,255,255,.35); border-top-color:#fff;
