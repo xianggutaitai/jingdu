@@ -10,15 +10,15 @@
   "theme_color": "#f7f4ee",
   "icons": [
     {
-      "src": "./web/icon-180.png",
+      "src": "./web/icon-180.png?v=3",
       "sizes": "180x180",
       "type": "image/png"
     },
     {
-      "src": "./web/icon-512.png",
+      "src": "./web/icon-512.png?v=3",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ],
   "share_target": {
