@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-b3c13fa47e';
+const SHELL_CACHE = 'jingdu-shell-4c3c333f24';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -31,6 +31,7 @@ const SHELL_ASSETS = [
   './web/import-preview.js',
   './web/app.js',
   './web/tts.js',
+  './web/mobile-import.js',
   './web/mobile-ux.js'
 ];
 
@@ -133,10 +134,39 @@ async function serveBookMedia(pathname) {
   return null;
 }
 
+function idbSet(storeName, key, val) {
+  return openDB().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    tx.objectStore(storeName).put(val, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  }));
+}
+
 self.addEventListener('fetch', event => {
   const req = event.request;
-  if (req.method !== 'GET') return;
   const url = new URL(req.url);
+
+  // 接收系统分享菜单（PWA Web Share Target）传入的微信 EPUB / PDF / DOCX / TXT 文件
+  if (req.method === 'POST' && url.origin === self.location.origin && url.pathname.endsWith('/import-shared')) {
+    event.respondWith((async () => {
+      try {
+        const form = await req.formData();
+        const files = form.getAll('files');
+        const records = [];
+        for (const f of files) {
+          if (f && typeof f.arrayBuffer === 'function') {
+            records.push({ name: f.name || 'shared.epub', type: f.type || '', blob: new Blob([await f.arrayBuffer()], { type: f.type || 'application/octet-stream' }) });
+          }
+        }
+        if (records.length) await idbSet('kv', 'pendingSharedFiles', records);
+      } catch { }
+      return Response.redirect('./?shared=1', 303);
+    })());
+    return;
+  }
+
+  if (req.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
 
   // 1. 书籍封面与正文插图直接从 IndexedDB 响应

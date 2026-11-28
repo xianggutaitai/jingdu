@@ -194,7 +194,42 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     });
   }
 
-  /* ══════════════════════ JDBK v1 二进制解包器 ══════════════════════ */
+  /* ══════════════════════ JDBK v1 二进制打包与解包器 ══════════════════════ */
+  async function gzipBytes(u8) {
+    if (typeof CompressionStream === 'undefined') return { bytes: u8, gzip: false };
+    const stream = new Blob([u8]).stream().pipeThrough(new CompressionStream('gzip'));
+    return { bytes: new Uint8Array(await new Response(stream).arrayBuffer()), gzip: true };
+  }
+
+  function packJdbkBuffer(manifestObj, blobs) {
+    const filesMeta = [];
+    let offset = 0;
+    const byteChunks = [];
+    for (const [meta, rawBytes] of blobs) {
+      const u8 = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+      filesMeta.push({ ...meta, offset, length: u8.byteLength });
+      byteChunks.push(u8);
+      offset += u8.byteLength;
+    }
+    const headerBytes = new TextEncoder().encode(JSON.stringify({ ...manifestObj, files: filesMeta }));
+    const totalLen = 12 + headerBytes.byteLength + offset;
+    const out = new Uint8Array(totalLen);
+    out.set([0x4a, 0x44, 0x42, 0x4b, 0x01, 0x00, 0x00, 0x00], 0);
+    new DataView(out.buffer).setUint32(8, headerBytes.byteLength, true);
+    out.set(headerBytes, 12);
+    let pos = 12 + headerBytes.byteLength;
+    for (const c of byteChunks) {
+      out.set(c, pos);
+      pos += c.byteLength;
+    }
+    return out;
+  }
+
+  async function sha256HexShort(u8, len = 24) {
+    const digest = await crypto.subtle.digest('SHA-256', u8);
+    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, len);
+  }
+
   async function gunzipBytes(u8) {
     if (typeof DecompressionStream === 'undefined') {
       throw new Error('当前系统浏览器版本过低，不支持原生 Gzip 解压（需 iOS 16.4+）');
@@ -634,6 +669,79 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return out.buffer;
   }
 
+  async function driveUploadBinary(folderId, name, bytesU8, existingId) {
+    const boundary = '=======jd_bin_' + Math.random().toString(36).slice(2);
+    const meta = existingId ? { name } : { name, parents: [folderId] };
+    const headPart = new TextEncoder().encode(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+      JSON.stringify(meta) +
+      `\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`
+    );
+    const tailPart = new TextEncoder().encode(`\r\n--${boundary}--\r\n`);
+    const body = new Uint8Array(headPart.byteLength + bytesU8.byteLength + tailPart.byteLength);
+    body.set(headPart, 0);
+    body.set(bytesU8, headPart.byteLength);
+    body.set(tailPart, headPart.byteLength + bytesU8.byteLength);
+
+    const url = existingId
+      ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=multipart&fields=id,name,size,md5Checksum,modifiedTime`
+      : `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,size,md5Checksum,modifiedTime`;
+    const r = await driveFetch(url, {
+      method: existingId ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+      body
+    }, true, 180000);
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d?.error?.message || ('上传书籍包失败 HTTP ' + r.status));
+    return d;
+  }
+
+  async function buildLocalBookJdbpak(bid) {
+    const bookObj = await idbGet('books', bid);
+    if (!bookObj) return null;
+    const blobs = [];
+    const covRec = (await idbGet('covers', bid).catch(() => null)) || (await idbGet('assets', `${bid}/cover`).catch(() => null));
+    if (covRec?.blob) {
+      blobs.push([{ path: 'cover', mime: covRec.mime || 'image/jpeg', gzip: false }, new Uint8Array(await covRec.blob.arrayBuffer())]);
+    }
+    for (const sp of (bookObj.spine || [])) {
+      const chRec = await idbGet('chapters', `${bid}:${sp.i}`);
+      if (!chRec?.html) continue;
+      // 还原为标准 /api/book/ 路径与电脑端保持一致
+      const stdHtml = String(chRec.html).replace(/(src=["'])\.\/api\/book\//g, '$1/api/book/');
+      const gz = await gzipBytes(new TextEncoder().encode(stdHtml));
+      blobs.push([{ path: `chapter/${sp.i}`, mime: 'text/html; charset=utf-8', gzip: gz.gzip }, gz.bytes]);
+    }
+    const txtRec = await idbGet('texts', bid).catch(() => null);
+    if (txtRec?.text) {
+      const gzTxt = await gzipBytes(new TextEncoder().encode(txtRec.text));
+      blobs.push([{ path: 'all.txt', mime: 'text/plain; charset=utf-8', gzip: gzTxt.gzip }, gzTxt.bytes]);
+    }
+    const allAssetKeys = await idbGetAllKeys('assets').catch(() => []);
+    const resPrefix = `${bid}/res/`;
+    for (const k of allAssetKeys) {
+      const ks = String(k);
+      if (!ks.startsWith(resPrefix)) continue;
+      const rec = await idbGet('assets', ks).catch(() => null);
+      if (rec?.blob) {
+        blobs.push([{ path: ks.slice(bid.length + 1), mime: rec.mime || 'application/octet-stream', gzip: false }, new Uint8Array(await rec.blob.arrayBuffer())]);
+      }
+    }
+    const cleanBook = { ...bookObj };
+    delete cleanBook.bundleHash;
+    delete cleanBook.bundleSize;
+    delete cleanBook.cachedAt;
+    const pakBytes = packJdbkBuffer({
+      version: 1,
+      kind: 'book',
+      bid,
+      contentRevision: cleanBook.contentRevision || 0,
+      book: cleanBook
+    }, blobs);
+    const bundleHash = await sha256HexShort(pakBytes, 24);
+    return { pakBytes, bundleHash, bookObj: cleanBook };
+  }
+
   async function driveUploadJson(folderId, name, obj, existingId) {
     const boundary = '=======jd_pwa_' + Math.random().toString(36).slice(2);
     const meta = existingId ? { name } : { name, parents: [folderId] };
@@ -755,9 +863,34 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       const st = cloudRuntime.state;
       let needPushState = cloudRuntime.dirtyState;
 
-      // 1. 更新书架目录（以电脑端导出的 catalog 为准）
+      // 1. 合并书架目录（保留手机端离线新导入且尚未上传完成的微信书籍，并自动上传到云盘）
+      const pendingLocalBooks = (st.books || []).filter(b => b && b.mobilePendingUpload);
       if (Array.isArray(remoteState.books)) {
-        st.books = remoteState.books;
+        const remoteMap = new Map(remoteState.books.map(b => [b.id, b]));
+        const mergedCatalog = [...remoteState.books];
+        for (const lb of pendingLocalBooks) {
+          if (!remoteMap.has(lb.id)) mergedCatalog.unshift(lb);
+        }
+        st.books = mergedCatalog;
+      }
+      for (const lb of [...(st.books || [])]) {
+        if (!lb?.mobilePendingUpload) continue;
+        try {
+          cloudRuntime.phase = `正在同步新导入书籍《${(lb.title || '').slice(0, 14)}》到云盘…`;
+          updateCloudHeaderBadge();
+          const built = await buildLocalBookJdbpak(lb.id);
+          if (built) {
+            const fname = `book.${lb.id}.jdbpak`;
+            const existingPak = filesMap.get(fname);
+            const upPak = await driveUploadBinary(auth.fid, fname, built.pakBytes, existingPak?.id);
+            filesMap.set(fname, upPak);
+            lb.bundleFileId = upPak.id;
+            lb.bundleHash = built.bundleHash;
+            lb.bundleSize = built.pakBytes.byteLength;
+            delete lb.mobilePendingUpload;
+            needPushState = true;
+          }
+        } catch { /* 下次联网自动续传 */ }
       }
       if (remoteState.covers) st.covers = remoteState.covers;
 
@@ -1793,6 +1926,11 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
           </div>
         </div>
         <hr class="cloud-hr"/>
+        <h4 class="cloud-sec-title">打开微信聊天里的书（EPUB / PDF / Word / TXT）</h4>
+        <p class="muted" style="font-size:.85em;margin:.3em 0 0;line-height:1.68">
+          在微信点开文件 → 右上角 <b>···</b>（或「用其他应用打开」）→ <b>存储到“文件”</b>，回到静读点右上角「<b>导入</b>」即可本机重排阅读，并自动同步回电脑书架。
+        </p>
+        <hr class="cloud-hr"/>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <span class="muted" style="font-size:.84em">更换云盘账号或重新配对</span>
           <button class="btn tiny ghost" id="mDisconnectCloud">断开连接</button>
@@ -2156,7 +2294,69 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return { audioUrl, cues };
   };
 
+  window.saveImportedBookToStandalone = async ({ bid, bookObj, chapters, allText, resBlobs, coverThumb }) => {
+    await ensureLocalStateLoaded();
+    const u16cum = computeU16Cum(allText || '', bookObj.cum || [0]);
+    const db = await openCloudDB();
+    if (db) {
+      await new Promise((res, rej) => {
+        const tx = db.transaction(['books', 'chapters', 'assets', 'texts', 'covers'], 'readwrite');
+        tx.objectStore('books').put({ ...bookObj, cachedAt: Date.now() }, bid);
+        const chStore = tx.objectStore('chapters');
+        for (const ch of (chapters || [])) {
+          chStore.put({ html: ch.html, rev: 0 }, `${bid}:${ch.i}`);
+        }
+        const asStore = tx.objectStore('assets');
+        for (const [relPath, bytes, mime] of (resBlobs || [])) {
+          asStore.put({ blob: new Blob([bytes], { type: mime }), mime }, `${bid}/res/${relPath}`);
+        }
+        if (coverThumb?.bytes) {
+          const covRec = { blob: new Blob([coverThumb.bytes], { type: coverThumb.mime || 'image/jpeg' }), mime: coverThumb.mime || 'image/jpeg' };
+          tx.objectStore('covers').put(covRec, bid);
+          asStore.put(covRec, `${bid}/cover`);
+        }
+        tx.objectStore('texts').put({ text: allText || '', u16cum, rev: 0 }, bid);
+        tx.oncomplete = () => res();
+        tx.onerror = () => rej(tx.error);
+      });
+    }
+    blobUrlCache.delete(`${bid}/cover`);
+
+    cloudRuntime.cachedBookSet.add(bid);
+    const catalogEntry = {
+      id: bid,
+      title: bookObj.title,
+      author: bookObj.author || '',
+      cover: bookObj.cover || '',
+      kind: bookObj.kind || 'epub',
+      chars: bookObj.chars || 0,
+      chapters: bookObj.chapters || (bookObj.spine?.length || 1),
+      pages: bookObj.pages || 0,
+      added: bookObj.added || (Date.now() / 1000),
+      trad: !!bookObj.trad,
+      contentRevision: 0,
+      bundleFileId: '',
+      bundleHash: '',
+      bundleSize: 0,
+      mobilePendingUpload: true
+    };
+    const restBooks = (cloudRuntime.state.books || []).filter(b => b.id !== bid);
+    cloudRuntime.state.books = [catalogEntry, ...restBooks];
+    cloudRuntime.dirtyState = true;
+    await persistLocalState();
+    scheduleCloudSync(800);
+    return catalogEntry;
+  };
+
+  window.consumePendingSharedFiles = async () => {
+    const list = await idbGet('kv', 'pendingSharedFiles').catch(() => null);
+    if (!Array.isArray(list) || !list.length) return [];
+    await idbSet('kv', 'pendingSharedFiles', []).catch(() => {});
+    return list.map(it => new File([it.blob], it.name || 'shared.epub', { type: it.type || 'application/octet-stream' }));
+  };
+
   window.hydrateAllBookImages = hydrateAllBookImages;
+  window.onJingduLibraryRendered = hydrateAllBookImages;
   window.triggerMobilePullSync = async () => {
     if (IS_CLOUD_STANDALONE) return syncStandaloneWithDrive({ silent: false });
     if (typeof loadLibrary === 'function') await loadLibrary();

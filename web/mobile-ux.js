@@ -615,8 +615,8 @@
       }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-view'] });
 
-    // 冷启动自动续读：仅在手机端无 hash 打开首页、且该书已缓存在本机时无缝直达
-    if ((isNarrow() || (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE)) && !location.hash) {
+    // 冷启动自动续读：仅在手机端无 hash 打开首页、非分享导入状态、且该书已缓存在本机时无缝直达
+    if ((isNarrow() || (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE)) && !location.hash && !location.search.includes('shared=1') && !window.__jingduImportingShared) {
       let resumeBid = '';
       try { resumeBid = localStorage.getItem(ACTIVE_BOOK_KEY) || ''; } catch { }
       if (resumeBid) {

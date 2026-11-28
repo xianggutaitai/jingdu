@@ -804,9 +804,8 @@ html[data-touch="1"] .seltool .colors{ gap:6px }
   letter-spacing:.04em; pointer-events:none;
 }
 
-/* 手机独立云端阅读器模式：隐藏仅限电脑宿主机本地磁盘的操作控件，呈现纯净原生 App 界面 */
+/* 手机独立云端阅读器模式：隐藏仅限电脑宿主机本地磁盘的操作控件（保留 #btnImport 供打开微信文件） */
 html[data-cloud-standalone="1"] #dropzone,
-html[data-cloud-standalone="1"] #btnImport,
 html[data-cloud-standalone="1"] #btnTrash,
 html[data-cloud-standalone="1"] #btnCache,
 html[data-cloud-standalone="1"] #btnEditText,
