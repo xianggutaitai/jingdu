@@ -10,11 +10,11 @@
 
 (() => {
   const THEME_COLORS = {
-    paper: '#f7f4ee',
-    warm: '#f4e8d0',
-    green: '#d3e5d3',
-    white: '#ffffff',
-    night: '#181b20',
+    paper: '#f6f3ec',
+    warm: '#f3e7cf',
+    green: '#d5e4d5',
+    white: '#fbfbfa',
+    night: '#15171b',
     black: '#000000'
   };
 
@@ -541,7 +541,7 @@
     document.addEventListener('touchcancel', () => { pullStartY = null; hint.hidden = true; }, { passive: true });
   }
 
-  /* ── 7. 沉浸阅读天头章名 + 地脚「本章剩余分钟数」+ 冷启动自动续读 + 长按书封快捷菜单 ── */
+  /* ── 7. 极简书卷天头与页角页码 + 冷启动自动续读 + 长按书封快捷菜单 ── */
   function updateMobileImmersiveHud() {
     if (!isNarrow() || H.dataset.view !== 'reader' || !book) return;
     const a = typeof currentAnchor === 'function' ? currentAnchor() : null;
@@ -550,39 +550,29 @@
     let chTitle = sp?.title || '';
     if (!chTitle || /^第\s*\d+\s*[节章]$/.test(chTitle)) {
       const domH = (typeof artOf === 'function' ? artOf(a.ch) : null)?.querySelector('h1, h2, h3')?.textContent?.trim();
-      if (domH) chTitle = domH.slice(0, 36);
+      chTitle = domH ? domH.slice(0, 32) : '';
     }
-    if (!chTitle) chTitle = book.title || '';
     const headEl = document.getElementById('mobileReadHead');
     if (headEl) headEl.textContent = chTitle;
 
+    // 禅意减法：去掉倒计时与双重百分比，仅在右下角保留安静克制的全书进度（如纸书页脚微码）
     const stLeft = document.getElementById('stChapter');
     const stRight = document.getElementById('stPct');
     const pct = typeof pctOf === 'function' ? pctOf(a.ch, a.off) : 0;
-    const cp = typeof chapPct === 'function' ? chapPct(a.ch, a.off) : null;
-
-    if (stLeft) {
-      if (sp && sp.chars > 80) {
-        const remChars = Math.max(0, sp.chars - (a.off || 0));
-        if (remChars < 180) stLeft.textContent = '本章即将读完';
-        else stLeft.textContent = `本章约剩 ${Math.max(1, Math.ceil(remChars / 460))} 分钟`;
-      } else {
-        stLeft.textContent = '';
-      }
-    }
-    if (stRight) {
-      stRight.textContent = cp !== null ? `本节 ${cp}% · 全书 ${pct}%` : `全书 ${pct}%`;
-    }
+    if (stLeft) stLeft.textContent = '';
+    if (stRight) stRight.textContent = pct + '%';
   }
 
   function initMobilePolishAndLongPress() {
-    // 手机端文案精简，确保划线工具条五颗按钮单排平铺、无桌面快捷键噪音
+    // 手机端文案精简，收敛按钮字面噪音
     const syncMobileLabels = () => {
       if (!isNarrow()) return;
       const np = document.getElementById('npText');
       if (np) np.placeholder = '写下此刻的想法…';
       const lbHint = document.getElementById('lbHint');
       if (lbHint) lbHint.textContent = '双指缩放 · 双击还原';
+      const gsBtn = document.getElementById('btnGlobalSearch');
+      if (gsBtn) gsBtn.textContent = '搜书';
       const compactMap = { note: '批注', copy: '复制', quote: '引文', share: '制卡', find: '搜书' };
       for (const [act, label] of Object.entries(compactMap)) {
         const btn = document.querySelector(`#selTool button[data-act="${act}"]`);

@@ -1263,8 +1263,8 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         items.sort((a, z) => (a.ch || 0) - (z.ch || 0) || (a.start || 0) - (z.start || 0));
         out.push({
           id: b.id, title: b.title, author: b.author || '',
-          count: items.length, shown: Math.min(items.length, 200),
-          items: items.slice(0, 200).map(n => ({
+          count: items.length, shown: Math.min(items.length, 2000),
+          items: items.slice(0, 2000).map(n => ({
             id: n.id, ch: n.ch || 0, start: n.start || 0, end: n.end || 0,
             text: n.text || '', note: n.note || '', color: n.color || 'y',
             page: n.page || '', stale: !!n.stale,
@@ -1654,7 +1654,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       const dotCls = cloudRuntime.syncing ? 'syncing'
         : cloudRuntime.lastError ? 'err'
         : hasAuth ? 'ok' : 'off';
-      btn.innerHTML = `<span class="cloud-dot ${dotCls}"></span>${cloudRuntime.syncing ? '同步中' : '云书架'}`;
+      btn.innerHTML = `<span class="cloud-dot ${dotCls}"></span>${cloudRuntime.syncing ? '同步中' : '云端'}`;
     } else if (pcStatusCache) {
       const dotCls = pcStatusCache.syncing ? 'syncing'
         : pcStatusCache.lastError ? 'err'

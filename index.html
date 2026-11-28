@@ -60,19 +60,20 @@
     </select>
   </div>
 
-  <div id="dropzone" class="dropzone">
+  <div id="dropzone" class="dropzone" hidden>
     <div class="dz-inner">
-      <div class="dz-big">把 EPUB / PDF / Word / TXT / MD / MOBI 拖到这里</div>
-      <div class="dz-sub">或者直接填电脑上的路径，整个文件夹一次导进来</div>
-      <div class="dz-row">
-        <input id="pathInput" class="inp wide" type="text" placeholder="D:\躺赢仓库\施洛斯原话全集"/>
-        <button id="btnPathImport" class="btn">导入这个路径</button>
+      <div class="dz-big">拖入书籍文件（EPUB / PDF / Word / TXT / MD / MOBI），或选择导入方式</div>
+      <div class="dz-row" style="margin:.75em 0">
+        <button id="btnPickFiles" class="btn" type="button">选择本地文件…</button>
+        <input id="pathInput" class="inp wide" type="text" placeholder="或粘贴电脑文件夹路径，如 D:\书库…"/>
+        <button id="btnPathImport" class="btn ghost" type="button">导入路径</button>
       </div>
-      <div class="dz-row" style="margin-top:.6em">
+      <div class="dz-row" style="margin-top:.4em">
         <label class="chk"><input id="deepScan" type="checkbox"/> 含子文件夹</label>
         <label class="chk"><input id="optSkipExisting" type="checkbox" checked/> 跳过已在书库里的</label>
+        <span class="grow"></span>
+        <button id="btnHideDropzone" class="btn tiny ghost" type="button">收起</button>
       </div>
-      <div class="dz-hint">PDF 会自动重排成书的样子：抽出正文、认标题、去页眉页脚，字号行距边距全部可调。</div>
     </div>
   </div>
 
@@ -129,7 +130,7 @@
     <div id="mobileReadHead" class="mobile-read-head" aria-hidden="true"></div>
     <div id="doc"></div>
     <div id="sentinel"></div>
-    <footer id="endnote" hidden>—— 全书完 ——</footer>
+    <footer id="endnote" hidden>· 终 ·</footer>
   </main>
 
   <div id="statusbar">

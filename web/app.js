@@ -24,10 +24,10 @@ const PRESETS = {
 };
 
 const FONTS = [
-  ['sans', '黑体 / 苹方', '"PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,-apple-system,sans-serif', 'PingFang SC'],
-  ['yahei', '微软雅黑', '"Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif', 'Microsoft YaHei'],
-  ['song', '宋体 / 明体', '"Songti SC","STSong","Noto Serif SC","SimSun",serif', 'Songti SC'],
-  ['kai', '楷体', '"Kaiti SC","STKaiti","KaiTi",serif', 'Kaiti SC']
+  ['sans', '黑体 / 苹方', '-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif', 'PingFang SC'],
+  ['yahei', '微软雅黑', '"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif', 'Microsoft YaHei'],
+  ['song', '宋体 / 明体', 'Charter,"Iowan Old Style","Sitka Text",Georgia,"Songti SC","STSong","Noto Serif SC","SimSun",serif', 'Songti SC'],
+  ['kai', '楷体', 'Charter,"Iowan Old Style",Georgia,"Kaiti SC","STKaiti","KaiTi",serif', 'Kaiti SC']
 ];
 
 const UNIT = {
@@ -2090,6 +2090,9 @@ function renderLibrary() {
 
   $('#libEmpty').hidden = list.length > 0;
   $('#libEmpty').textContent = libraryCache.length ? '没有符合筛选条件的书' : '书库还是空的 · 拖一本书进来试试';
+  if (!libraryCache.length && !(typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE)) {
+    $('#dropzone').hidden = false;
+  }
   const showCount = Math.min(list.length, Math.max(libraryBatchSize, libraryShownCount));
   $('#grid').classList.toggle('book-list', $('#libraryView').value === 'list');
   $('#grid').innerHTML = list.slice(0, showCount).map(renderBookCard).join('');
@@ -2301,7 +2304,18 @@ async function followJob(jobId, openWhenDone) {
   tick();
 }
 
-$('#btnImport').onclick = () => $('#filePicker').click();
+$('#btnImport').onclick = () => {
+  const dzEl = $('#dropzone');
+  if (dzEl && dzEl.hidden) {
+    dzEl.hidden = false;
+  } else {
+    $('#filePicker').click();
+  }
+};
+const btnPickFiles = $('#btnPickFiles');
+if (btnPickFiles) btnPickFiles.onclick = () => $('#filePicker').click();
+const btnHideDz = $('#btnHideDropzone');
+if (btnHideDz) btnHideDz.onclick = () => { $('#dropzone').hidden = true; };
 $('#filePicker').onchange = e => { uploadFiles([...e.target.files]); e.target.value = ''; };
 const importOpts = () => ({
   skip_existing: $('#optSkipExisting').checked
@@ -2316,7 +2330,10 @@ $('#pathInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#bt
 const dz = $('#dropzone');
 ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => {
   if (H.dataset.view !== 'library') return;
-  e.preventDefault(); dz.classList.add('hot');
+  if (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) return;
+  e.preventDefault();
+  dz.hidden = false;
+  dz.classList.add('hot');
 }));
 ['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => {
   e.preventDefault();
