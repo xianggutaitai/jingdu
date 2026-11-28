@@ -2055,6 +2055,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
             <button class="btn tiny" id="mCacheAllBtn">一键离线缓存剩余 ${uncachedBooks.length} 本（共 ${fmtMB(uncachedBytes)}）</button>
           ` : `<span class="muted" style="font-size:.88em">✓ 全部书籍均已离线缓存在手机本机</span>`}
           <button class="btn tiny ghost" id="mOpenCachePanel" style="margin-left:.4em">清理缓存…</button>
+          <button class="btn tiny ghost" id="mOpenTtsCfg" style="margin-left:.4em">听书引擎…</button>
         </div>
         <div id="batchProgArea" hidden style="margin-top:.8em">
           <div class="cloud-prog-bar"><i id="batchProgBar" style="width:0%"></i></div>
@@ -2123,6 +2124,10 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
     const openCacheBtn = document.getElementById('mOpenCachePanel');
     if (openCacheBtn) openCacheBtn.onclick = () => openMobileCacheModal();
+    const openTtsCfgBtn = document.getElementById('mOpenTtsCfg');
+    if (openTtsCfgBtn) openTtsCfgBtn.onclick = () => {
+      if (typeof window.openTtsEngineModal === 'function') window.openTtsEngineModal();
+    };
 
     const discBtn = document.getElementById('mDisconnectCloud');
     if (discBtn) discBtn.onclick = async () => {
