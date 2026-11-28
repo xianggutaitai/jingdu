@@ -330,6 +330,7 @@
     wsProgressTimer: null,
     wsQueuedUpTo: -1,
     prefetchCache: new Map(),
+    readyUrlMap: new Map(),
     inflightControllers: new Set(),
     blobUrls: [],
     packCues: [],
@@ -360,10 +361,48 @@
     audio.webkitPreservesPitch = true;
   } catch { }
 
-  // iOS Safari 同步手势解锁：在点击听书按钮的同步事件栈内唤醒 HTMLAudioElement，避免异步合成返回后被系统拦截！
+  // iOS 跨应用后台不断播保活音轨：±1 LSB 超微底噪循环流，防止切到微信/锁屏时系统判定句间静音而挂起 WebView！
+  const bgKeepAliveAudio = new Audio();
+  bgKeepAliveAudio.loop = true;
+  bgKeepAliveAudio.preload = 'auto';
+  bgKeepAliveAudio.volume = 0.01;
+  bgKeepAliveAudio.setAttribute('playsinline', '');
+  let keepAliveWavUrl = '';
+  function ensureKeepAliveSrc() {
+    if (keepAliveWavUrl) return keepAliveWavUrl;
+    const samples = 12000; // 1.5s @ 8kHz mono 16-bit
+    const pcm = new Uint8Array(samples * 2);
+    const dv = new DataView(pcm.buffer);
+    for (let i = 0; i < samples; i++) {
+      dv.setInt16(i * 2, (i & 1) ? 1 : -1, true);
+    }
+    keepAliveWavUrl = URL.createObjectURL(pcm16ToWavBlob(pcm, 8000, 1));
+    bgKeepAliveAudio.src = keepAliveWavUrl;
+    return keepAliveWavUrl;
+  }
+  function syncBgKeepAlive(wantOn) {
+    try {
+      if (wantOn && state.active && state.playing && state.mode !== 'webspeech') {
+        ensureKeepAliveSrc();
+        if (bgKeepAliveAudio.paused) bgKeepAliveAudio.play().catch(() => {});
+      } else if (!bgKeepAliveAudio.paused) {
+        bgKeepAliveAudio.pause();
+      }
+    } catch { }
+  }
+
+  // iOS Safari 同步手势解锁：在点击听书按钮的同步事件栈内同时唤醒主音轨与后台保活音轨！
   const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
   let audioUnlocked = false;
   function unlockAudioOnUserGesture() {
+    try {
+      ensureKeepAliveSrc();
+      bgKeepAliveAudio.play().then(() => {
+        if (!state.playing) {
+          try { bgKeepAliveAudio.pause(); } catch { }
+        }
+      }).catch(() => {});
+    } catch { }
     if (audioUnlocked) return;
     try {
       audio.src = SILENT_WAV;
@@ -1303,7 +1342,7 @@
       if (!cleaned || !/[\u4e00-\u9fa5A-Za-z0-9]/.test(cleaned)) return;
       const liveRef = bindLiveEls ? el : null;
       paras.push({ el: liveRef, pIdx, text: cleaned });
-      const chunks = splitParagraphSentences(cleaned, 64);
+      const chunks = splitParagraphSentences(cleaned, 150);
       for (const ck of chunks) {
         units.push({ paraEl: liveRef, paraIdx: pIdx, text: ck });
       }
@@ -1385,6 +1424,7 @@
     abortInflightFetches();
     closeLiveSocket();
     state.prefetchCache.clear();
+    state.readyUrlMap.clear();
     while (state.blobUrls.length) {
       const item = state.blobUrls.pop();
       try { URL.revokeObjectURL(item.url); } catch { }
@@ -1400,11 +1440,13 @@
       ? blob
       : new Blob([blob], { type: 'audio/mpeg' });
     const url = URL.createObjectURL(safeBlob);
+    state.readyUrlMap.set(cacheKey, url);
     state.blobUrls.push({ key: cacheKey, url });
     while (state.blobUrls.length > 160) {
       const evicted = state.blobUrls.shift();
       if (evicted && evicted.url !== audio.src) {
         state.prefetchCache.delete(evicted.key);
+        state.readyUrlMap.delete(evicted.key);
         try { URL.revokeObjectURL(evicted.url); } catch { }
       }
     }
@@ -1486,11 +1528,44 @@
     }
   }
 
+  const TIMER_STOPS = [
+    { key: 'off', knob: '关' },
+    { key: 'chap', knob: '本章' },
+    { key: '15', knob: '15' },
+    { key: '30', knob: '30' },
+    { key: '45', knob: '45' },
+    { key: '60', knob: '60' },
+  ];
+
+  function syncTimerPillPosition(stopIdx) {
+    const idx = Math.max(0, Math.min(TIMER_STOPS.length - 1, Number(stopIdx) || 0));
+    const ratio = idx / (TIMER_STOPS.length - 1);
+    const thumb = document.getElementById('ttsTimerThumb');
+    if (thumb) {
+      thumb.style.left = `calc(21px + (100% - 42px) * ${ratio.toFixed(5)})`;
+    }
+    const marks = document.getElementById('ttsTimerMarks');
+    if (marks) {
+      marks.querySelectorAll('[data-ts]').forEach(el => {
+        el.classList.toggle('near-knob', Number(el.dataset.ts) === idx);
+      });
+    }
+    const knobVal = document.getElementById('ttsTimerKnobVal');
+    if (knobVal) {
+      const txt = TIMER_STOPS[idx].knob;
+      knobVal.textContent = txt;
+      knobVal.classList.toggle('cjk-knob', txt.length >= 2 && /[\u4e00-\u9fa5]/.test(txt));
+    }
+    const tRange = document.getElementById('ttsTimerRange');
+    if (tRange && document.activeElement !== tRange && Number(tRange.value) !== idx) {
+      tRange.value = String(idx);
+    }
+  }
+
   function syncTimerUI() {
     const tBtn = document.getElementById('ttsTimerBtn');
     const tBtnVal = document.getElementById('ttsTimerBtnVal');
     const tStatus = document.getElementById('ttsTimerStatus');
-    const grid = document.getElementById('ttsTimerGrid');
 
     let barLabel = '关闭';
     let statusLabel = '未开启';
@@ -1515,11 +1590,8 @@
     if (tBtnVal) tBtnVal.textContent = barLabel;
     if (tBtn) tBtn.classList.toggle('on', sleepState.mode !== 'off');
     if (tStatus) tStatus.textContent = statusLabel;
-    if (grid) {
-      grid.querySelectorAll('button[data-tmin]').forEach(b => {
-        b.classList.toggle('on', b.dataset.tmin === activeKey);
-      });
-    }
+    const stopIdx = Math.max(0, TIMER_STOPS.findIndex(s => s.key === activeKey));
+    syncTimerPillPosition(stopIdx);
   }
 
   function syncSpeedPillPosition(spd) {
@@ -1996,10 +2068,11 @@
     return p;
   }
 
-  // 四路多节点并行超前预取：首句响起的同时在 4 个云节点并行合成后 4 句（~48s 音频），实现句间 0ms 零延迟连播！
-  function prefetchAhead() {
+  // 多路节点并行超前预取：前台预取 5 段（~2.5 分钟音频），切后台瞬间扩容至 7 段（~4 分钟音频），确保跨应用零断流！
+  function prefetchAhead(aheadCount = 5) {
     if (state.mode !== 'stream') return;
-    for (let k = 1; k <= 4; k++) {
+    const n = document.hidden ? Math.max(aheadCount, 7) : aheadCount;
+    for (let k = 1; k <= n; k++) {
       const nextUnit = state.units[state.idx + k];
       if (nextUnit) fetchChunkBlobUrl(nextUnit.text, null, false).catch(() => {});
     }
@@ -2269,6 +2342,27 @@
     }
     if (state.mode === 'stream') {
       state.idx++;
+      const nextUnit = state.units[state.idx];
+      const cfg = nextUnit ? resolveStreamConfig() : null;
+      const readyUrl = (nextUnit && cfg) ? state.readyUrlMap.get(getCacheKeyFor(cfg, prefs.voice, nextUnit.text)) : '';
+      // iOS 后台关键机制：在 ended 同步事件栈内 0ms 直接无缝切入已预取的本地 Blob，不经过任何异步微任务，防止后台挂起！
+      if (readyUrl) {
+        highlightParagraph(nextUnit.paraEl);
+        audio.src = readyUrl;
+        audio.playbackRate = effectiveSpeed();
+        const playRes = audio.play();
+        state.loading = false;
+        state.playing = true;
+        state.consecutiveStreamErrs = 0;
+        syncBgKeepAlive(true);
+        syncAllPlayerUI();
+        updateMediaSession();
+        if (!sleepState.pendingFinishUnit) prefetchAhead();
+        if (playRes && typeof playRes.catch === 'function') {
+          playRes.catch(() => playCurrentStreamUnit(session, 0));
+        }
+        return;
+      }
       playCurrentStreamUnit(session, 0);
     }
   });
@@ -2315,6 +2409,7 @@
       state.consecutiveStreamErrs = 0;
       state.loading = false;
       state.playing = true;
+      syncBgKeepAlive(true);
       syncAllPlayerUI();
       updateMediaSession();
       if (!sleepState.pendingFinishUnit) prefetchAhead();
@@ -2458,6 +2553,7 @@
     ensureWsProgressTicker(false);
     state.playing = false;
     state.loading = false;
+    syncBgKeepAlive(false);
     if (state.mode === 'webspeech' && typeof speechSynthesis !== 'undefined') {
       try { speechSynthesis.cancel(); } catch { }
     } else {
@@ -2472,6 +2568,7 @@
     triggerHaptic(15);
     const session = ++state.session;
     state.playing = true;
+    syncBgKeepAlive(true);
     if (state.mode === 'cloud-pack' && audio.src) {
       audio.play().catch(() => {});
       syncAllPlayerUI();
@@ -2505,6 +2602,7 @@
     state.scrubbingProg = false;
     state.bookSnap = null;
     state.wsQueuedUpTo = -1;
+    syncBgKeepAlive(false);
     try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { }
     if (typeof speechSynthesis !== 'undefined') {
       try { speechSynthesis.cancel(); } catch { }
@@ -2742,14 +2840,28 @@
     if (typeof speechSynthesis !== 'undefined') {
       refreshSystemVoices();
       try { speechSynthesis.addEventListener?.('voiceschanged', refreshSystemVoices); } catch { }
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-          state.resolvedVoiceCache.clear();
-          refreshSystemVoices();
-          try { navigator.serviceWorker?.getRegistration?.().then(reg => reg?.update()).catch(() => {}); } catch { }
-        }
-      });
     }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        // 切换到其他应用（如微信/桌面/锁屏）瞬间：立即拉起保活流并扩容预取队列，若切后台手势短暂打断了音频则自动恢复续播！
+        if (state.active && state.playing && state.mode !== 'webspeech') {
+          syncBgKeepAlive(true);
+          prefetchAhead(7);
+          const guardResume = () => {
+            if (state.active && state.playing && !state.loading && audio.paused && audio.src) {
+              audio.play().catch(() => {});
+            }
+          };
+          guardResume();
+          setTimeout(guardResume, 180);
+        }
+      } else {
+        state.resolvedVoiceCache.clear();
+        refreshSystemVoices();
+        syncAllPlayerUI();
+        try { navigator.serviceWorker?.getRegistration?.().then(reg => reg?.update()).catch(() => {}); } catch { }
+      }
+    });
 
     if (topBtn) {
       topBtn.hidden = false;
@@ -2886,10 +2998,29 @@
       });
     }
 
-    const tGrid = document.getElementById('ttsTimerGrid');
-    if (tGrid) {
-      tGrid.querySelectorAll('button[data-tmin]').forEach(btn => {
-        btn.onclick = () => setSleepTimer(btn.dataset.tmin);
+    const tmrPill = document.getElementById('ttsTimerPill');
+    const tmrRange = document.getElementById('ttsTimerRange');
+    if (tmrRange) {
+      let lastTimerStop = Number(tmrRange.value) || 0;
+      tmrRange.addEventListener('pointerdown', () => {
+        tmrPill?.classList.add('dragging');
+        lastTimerStop = Number(tmrRange.value) || 0;
+      }, { passive: true });
+      const endTimerDrag = () => tmrPill?.classList.remove('dragging');
+      tmrRange.addEventListener('pointerup', endTimerDrag, { passive: true });
+      tmrRange.addEventListener('pointercancel', endTimerDrag, { passive: true });
+      tmrRange.addEventListener('input', e => {
+        const idx = Math.max(0, Math.min(TIMER_STOPS.length - 1, Number(e.target.value) || 0));
+        if (idx !== lastTimerStop) {
+          lastTimerStop = idx;
+          triggerHaptic(22);
+        }
+        syncTimerPillPosition(idx);
+      });
+      tmrRange.addEventListener('change', e => {
+        endTimerDrag();
+        const idx = Math.max(0, Math.min(TIMER_STOPS.length - 1, Number(e.target.value) || 0));
+        setSleepTimer(TIMER_STOPS[idx].key);
       });
     }
 

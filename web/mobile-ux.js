@@ -234,7 +234,32 @@
     }
   };
 
-  /* ── 4. 大拇指底部操控栏（目录 / 笔记 / 书签 / 夜间 / Aa + 章节滑杆） ── */
+  /* ── 4. 大拇指底部操控栏（目录 / 笔记 / 书签 / 夜间 / Aa + 本章%/全书% 进度滑杆） ── */
+  function computeMobileDualPct() {
+    if (!book || !Array.isArray(book.spine) || !book.spine.length) return { ch: 0, chPct: 0, bookPct: 0 };
+    const maxCh = Math.max(0, book.spine.length - 1);
+    const a = (typeof currentAnchor === 'function' && currentAnchor()) || { ch: Math.min(maxCh, currentChapter() || 0), off: 0 };
+    const ch = Math.max(0, Math.min(maxCh, a.ch || 0));
+    const bookPct = Math.max(0, Math.min(100, typeof pctOf === 'function' ? pctOf(ch, a.off || 0) : 0));
+
+    let chPct = (typeof chapPct === 'function' ? chapPct(ch, a.off || 0) : null);
+    const art = typeof artOf === 'function' ? artOf(ch) : null;
+    if (art) {
+      const r = art.getBoundingClientRect();
+      const vh = window.innerHeight || 800;
+      const tPad = typeof topPad === 'function' ? topPad() : 56;
+      const scrollable = r.height - Math.max(120, vh - tPad - 48);
+      if (scrollable <= 16) {
+        chPct = (a.off || 0) > 0 ? 100 : (chPct ?? 100);
+      } else {
+        const scrolled = Math.max(0, (tPad + 12) - r.top);
+        chPct = Math.max(0, Math.min(100, Math.round((scrolled / scrollable) * 100)));
+      }
+    }
+    if (chPct === null || !Number.isFinite(chPct)) chPct = 0;
+    return { ch, chPct, bookPct };
+  }
+
   function syncMobileChapterSlider() {
     if (!book || !Array.isArray(book.spine) || !book.spine.length) return;
     const range = document.getElementById('mbChRange');
@@ -244,12 +269,13 @@
     if (!range || !lbl) return;
 
     const max = Math.max(0, book.spine.length - 1);
-    const ch = Math.max(0, Math.min(max, currentChapter() || 0));
-    range.max = String(max);
-    range.disabled = max === 0;
-    if (document.activeElement !== range) range.value = String(ch);
-    const title = book.spine[ch]?.title || `第 ${ch + 1} 节`;
-    lbl.textContent = `${ch + 1} / ${book.spine.length} · ${title}`;
+    const { ch, chPct, bookPct } = computeMobileDualPct();
+    range.min = '0';
+    range.max = '100';
+    range.step = '1';
+    range.disabled = false;
+    if (document.activeElement !== range) range.value = String(chPct);
+    lbl.textContent = `${chPct}% / ${bookPct}%`;
     if (prevBtn) prevBtn.disabled = ch <= 0;
     if (nextBtn) nextBtn.disabled = ch >= max;
   }
@@ -296,15 +322,21 @@
     if (range && lbl) {
       range.addEventListener('input', () => {
         if (!book) return;
-        const idx = +range.value;
-        const title = book.spine[idx]?.title || `第 ${idx + 1} 节`;
-        lbl.textContent = `跳至 ${idx + 1} / ${book.spine.length} · ${title}`;
+        const ch = Math.max(0, Math.min(book.spine.length - 1, currentChapter() || 0));
+        const dragChPct = Math.max(0, Math.min(100, +range.value || 0));
+        const chChars = Math.max(0, book.spine[ch]?.chars || 0);
+        const estOff = Math.round((dragChPct / 100) * Math.max(0, chChars - 1));
+        const estBookPct = typeof pctOf === 'function' ? pctOf(ch, estOff) : 0;
+        lbl.textContent = `${dragChPct}% / ${estBookPct}%`;
       });
       range.addEventListener('change', async () => {
         if (!book) return;
-        const idx = +range.value;
+        const ch = Math.max(0, Math.min(book.spine.length - 1, currentChapter() || 0));
+        const dragChPct = Math.max(0, Math.min(100, +range.value || 0));
+        const chChars = Math.max(0, book.spine[ch]?.chars || 0);
+        const targetOff = Math.round((dragChPct / 100) * Math.max(0, chChars - 1));
         pushBack();
-        await goto(idx, 0);
+        await goto(ch, targetOff);
         syncMobileChapterSlider();
       });
     }
@@ -429,7 +461,7 @@
 
       if (anyPanelOpen() || !$('#notePop').hidden || !$('#selTool').hidden) return;
       const scrollMoved = Math.abs(window.scrollY - start.scrollY);
-      if (dt > 290 || Math.hypot(dx, dy) > 12 || (!start.duringTapAnim && scrollMoved > 8)) return;
+      if (dt > 480 || Math.hypot(dx, dy) > 18 || (!start.duringTapAnim && scrollMoved > 12)) return;
       const nowSel = (window.getSelection()?.toString() || '').trim();
       if (start.hadSel || nowSel) return;
 

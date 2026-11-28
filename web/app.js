@@ -50,7 +50,7 @@ let chapterLoadEpoch = 0;
 // for a book this tab has never opened. Keep an in-memory fallback if storage is blocked.
 const tabReadingPositions = new Map();
 let readerNavigation = 0, readerPositionEpoch = 0, readerRestoring = false;
-let closeBookCleanupT = 0, lastClosedBookId = '';
+let closeBookCleanupT = 0, openBookAnimT = 0, lastClosedBookId = '';
 try { history.scrollRestoration = 'manual'; } catch {}
 
 // 全局异常自愈边界：防止偶发网络中断或第三方扩展异常导致恢复锁死在半途状态
@@ -1648,9 +1648,9 @@ function updateScrollStatus() {
   rememberTabProgress(a);
   const pct = pctOf(a.ch, a.off);
   $('#progressline i').style.width = pct + '%';
-  $('#stPct').textContent = '全书 ' + pct + '%';
-  const cp = chapPct(a.ch, a.off);
-  $('#stChap').textContent = cp === null ? '' : '本节 ' + cp + '%';
+  const cp = chapPct(a.ch, a.off) ?? 0;
+  $('#stChap').textContent = '';
+  $('#stPct').textContent = `${cp}% / ${pct}%`;
   const sp = book.spine[a.ch];
   $('#stChapter').textContent = (sp ? sp.title : '') + (book.kind && book.kind.startsWith('pdf') ? nearestPage() : '');
   updateTocCurrent(a.ch);
@@ -1835,6 +1835,8 @@ async function openBook(id, keepBack) {
   $('#reader').classList.remove('book-open-enter');
   void $('#reader').offsetWidth;
   $('#reader').classList.add('book-open-enter');
+  clearTimeout(openBookAnimT);
+  openBookAnimT = setTimeout(() => $('#reader').classList.remove('book-open-enter'), 310);
   $('#tbTitle').textContent = book.title + (book.author ? '　·　' + book.author : '');
   document.title = book.title + ' · 静读';
   updateBadge();

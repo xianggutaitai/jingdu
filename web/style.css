@@ -85,9 +85,13 @@ html[data-view="reader"] #library{ display:none }
 html[data-view="library"] #reader:not(.book-closing-layer){ display:none }
 
 @keyframes calmViewFade{ from{ opacity:.01 } to{ opacity:1 } }
-@keyframes bookOpenFadeIn{
-  from{ opacity:0; transform:scale(.974) translateY(9px) }
-  to{ opacity:1; transform:scale(1) translateY(0) }
+@keyframes bookOpenFadeOpacity{
+  from{ opacity:0 }
+  to{ opacity:1 }
+}
+@keyframes bookOpenDocUnfold{
+  from{ transform:scale(.976) translateY(9px) }
+  to{ transform:none }
 }
 @keyframes bookCloseFadeOut{
   from{ opacity:1; transform:scale(1) translateY(0) }
@@ -112,9 +116,13 @@ html[data-view="library"] #reader:not(.book-closing-layer){ display:none }
     box-shadow:0 16px 34px -10px rgba(25,18,10,.38);
     transition:transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease;
   }
+  /* 关键：绝不在 #reader 根节点挂 transform，否则会破坏内部 #topbar 与 #mobileBar 的 viewport fixed 定位！ */
   #reader.book-open-enter{
-    animation:bookOpenFadeIn .28s cubic-bezier(.22,1,.36,1) both;
-    transform-origin:50% 24vh;
+    animation:bookOpenFadeOpacity .26s ease-out;
+  }
+  #reader.book-open-enter #doc{
+    animation:bookOpenDocUnfold .28s cubic-bezier(.22,1,.36,1);
+    transform-origin:50% 18vh;
   }
   #reader.book-closing-layer{
     display:block !important;
@@ -776,12 +784,17 @@ html[data-theme="black"] .tts-spd-thumb{
   font-size:.94em; font-weight:600; letter-spacing:-.01em;
   font-variant-numeric:tabular-nums;
 }
-#ttsSpeedRange{
+.tts-spd-thumb b.cjk-knob{
+  font-size:.78em; letter-spacing:0;
+}
+#ttsSpeedRange,
+.tts-pill-range{
   position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0;
   opacity:0; z-index:3; cursor:pointer; touch-action:pan-x;
   -webkit-appearance:none; appearance:none;
 }
-#ttsSpeedRange::-webkit-slider-thumb{
+#ttsSpeedRange::-webkit-slider-thumb,
+.tts-pill-range::-webkit-slider-thumb{
   -webkit-appearance:none; appearance:none; width:42px; height:42px;
 }
 

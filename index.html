@@ -17,7 +17,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="icon" type="image/png" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="manifest" href="./manifest.json"/>
-<link rel="stylesheet" href="./web/style.css?v=16"/>
+<link rel="stylesheet" href="./web/style.css?v=17"/>
 <link rel="stylesheet" href="./web/share-card.css"/>
 </head>
 <body>
@@ -55,8 +55,13 @@
 
   <div class="lib-filter">
     <button id="btnPick" class="btn ghost tiny">选择</button>
+    <select id="libSort" class="inp tiny" aria-label="书架排列顺序">
+      <option value="last">最近阅读</option>
+      <option value="added">最近添加</option>
+      <option value="title">按书名</option>
+    </select>
     <span class="grow"></span>
-    <select id="kindFilter" class="inp tiny">
+    <select id="kindFilter" class="inp tiny" aria-label="格式筛选">
       <option value="">全部格式</option>
       <option value="epub">EPUB</option>
       <option value="pdf">PDF</option>
@@ -65,11 +70,6 @@
       <option value="txt">TXT</option>
       <option value="md">Markdown</option>
       <option value="html">HTML</option>
-    </select>
-    <select id="libSort" class="inp tiny">
-      <option value="last">最近阅读</option>
-      <option value="added">最近添加</option>
-      <option value="title">按书名</option>
     </select>
   </div>
 
@@ -616,6 +616,28 @@
     </div>
   </div>
   <div class="tts-pop-sec">
+    <div class="tts-spd-top">
+      <span class="tts-spd-title">定时关闭</span>
+      <small id="ttsTimerStatus" class="muted">未开启</small>
+    </div>
+    <div class="tts-spd-pill" id="ttsTimerPill">
+      <span class="tts-spd-edge">关</span>
+      <div class="tts-spd-rail">
+        <div class="tts-spd-marks" id="ttsTimerMarks" aria-hidden="true">
+          <span class="tick" data-ts="0"><i></i></span>
+          <span class="num" data-ts="1">本章</span>
+          <span class="num" data-ts="2">15</span>
+          <span class="num" data-ts="3">30</span>
+          <span class="num" data-ts="4">45</span>
+          <span class="num" data-ts="5">60</span>
+        </div>
+        <div class="tts-spd-thumb" id="ttsTimerThumb" aria-hidden="true"><b id="ttsTimerKnobVal">关</b></div>
+        <input type="range" id="ttsTimerRange" class="tts-pill-range" min="0" max="5" step="1" value="0" aria-label="定时播完关闭滑块"/>
+      </div>
+      <span class="tts-spd-edge">分</span>
+    </div>
+  </div>
+  <div class="tts-pop-sec">
     <div class="tts-pop-head">
       <span>男声嗓音</span>
     </div>
@@ -623,20 +645,6 @@
       <button type="button" data-vkey="yunjian">磁性男声</button>
       <button type="button" data-vkey="yunyang">低沉醇厚</button>
       <button type="button" data-vkey="brian">沉稳温润</button>
-    </div>
-  </div>
-  <div class="tts-pop-sec">
-    <div class="tts-pop-head">
-      <span>定时播完关闭</span>
-      <small id="ttsTimerStatus" class="muted">未开启</small>
-    </div>
-    <div class="tts-timer-grid" id="ttsTimerGrid">
-      <button type="button" data-tmin="off" class="on">不开启</button>
-      <button type="button" data-tmin="chap">播完本章</button>
-      <button type="button" data-tmin="15">15分</button>
-      <button type="button" data-tmin="30">30分</button>
-      <button type="button" data-tmin="45">45分</button>
-      <button type="button" data-tmin="60">60分</button>
     </div>
   </div>
 </div>
@@ -651,9 +659,9 @@
 <script src="./web/backups.js"></script>
 <script src="./web/navigation.js"></script>
 <script src="./web/import-preview.js"></script>
-<script src="./web/app.js?v=16"></script>
-<script src="./web/tts.js?v=15"></script>
+<script src="./web/app.js?v=17"></script>
+<script src="./web/tts.js?v=17"></script>
 <script src="./web/mobile-import.js?v=10"></script>
-<script src="./web/mobile-ux.js?v=16"></script>
+<script src="./web/mobile-ux.js?v=17"></script>
 </body>
 </html>
