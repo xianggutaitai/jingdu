@@ -652,12 +652,19 @@ html[data-offline="1"] #page{ padding-top:calc(4.6em + var(--offh, 3.2em)) }
 html[data-offline="1"] #library{ padding-top:calc(2.4em + var(--offh, 3.2em)) }
 
 .toast{
-  position:fixed; left:50%; bottom:3.6em; transform:translateX(-50%); z-index:95;
+  position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom, 0px) + 3.6em); transform:translateX(-50%); z-index:95;
   background:color-mix(in srgb, var(--fg) 88%, transparent); color:var(--bg);
   backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
   padding:.48em 1.08em; border-radius:999px;
-  font-size:.84em; letter-spacing:.02em; white-space:nowrap; max-width:90vw; overflow:hidden; text-overflow:ellipsis;
+  font-size:.84em; letter-spacing:.02em; white-space:nowrap; max-width:92vw; overflow:hidden; text-overflow:ellipsis;
   box-shadow:0 8px 24px -8px rgba(0,0,0,.28); animation:pop .22s ease-out;
+}
+html[data-tts="1"] .toast,
+html[data-chrome="1"] .toast{
+  bottom:calc(env(safe-area-inset-bottom, 0px) + 5.6em);
+}
+html[data-tts="1"][data-chrome="1"] .toast{
+  bottom:calc(env(safe-area-inset-bottom, 0px) + 12.6em);
 }
 @keyframes pop{ from{ opacity:0; transform:translate(-50%,6px) } }
 

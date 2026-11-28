@@ -2616,6 +2616,9 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
             try { URL.revokeObjectURL(u); } catch { }
           }
           audioBlobUrlCache.clear();
+          if (typeof window.clearTtsAudioCache === 'function') {
+            await window.clearTtsAudioCache().catch(() => {});
+          }
         }
         if (what === 'covers' || what === 'all') {
           freed += st.coversBytes;
