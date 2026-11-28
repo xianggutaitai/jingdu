@@ -1938,17 +1938,33 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
   function updateCloudHeaderBadge() {
     const btn = document.getElementById('btnCloud');
     if (!btn) return;
+    let dot = btn.querySelector('.cloud-dot');
+    if (!dot) {
+      dot = document.createElement('span');
+      dot.className = 'cloud-dot off';
+      btn.appendChild(dot);
+    }
     if (IS_CLOUD_STANDALONE) {
       const hasAuth = !!cloudRuntime.auth;
       const dotCls = cloudRuntime.syncing ? 'syncing'
         : cloudRuntime.lastError ? 'err'
         : hasAuth ? 'ok' : 'off';
-      btn.innerHTML = `<span class="cloud-dot ${dotCls}"></span>${cloudRuntime.syncing ? '同步中' : '云端'}`;
+      dot.className = 'cloud-dot ' + dotCls;
+      const tip = cloudRuntime.syncing ? '正在同步 Google 云盘…'
+        : cloudRuntime.lastError ? ('同步异常：' + cloudRuntime.lastError)
+        : hasAuth ? 'Google 云盘已连接' : '连接 Google 云盘';
+      btn.title = tip;
+      btn.setAttribute('aria-label', tip);
     } else if (pcStatusCache) {
       const dotCls = pcStatusCache.syncing ? 'syncing'
         : pcStatusCache.lastError ? 'err'
         : pcStatusCache.connected ? 'ok' : 'off';
-      btn.innerHTML = `<span class="cloud-dot ${dotCls}"></span>${pcStatusCache.syncing ? '同步中' : '云同步'}`;
+      dot.className = 'cloud-dot ' + dotCls;
+      const tip = pcStatusCache.syncing ? '正在同步 Google 云盘…'
+        : pcStatusCache.lastError ? ('同步异常：' + pcStatusCache.lastError)
+        : pcStatusCache.connected ? 'Google 云盘双端同步已开启' : 'Google 云盘双端同步';
+      btn.title = tip;
+      btn.setAttribute('aria-label', tip);
     }
   }
 

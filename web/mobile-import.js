@@ -1107,8 +1107,8 @@
       };
     }
     if (impBtn) {
-      impBtn.textContent = '导入';
       impBtn.title = '打开微信保存到手机「文件」里的 EPUB / PDF / Word / TXT';
+      impBtn.setAttribute('aria-label', '导入书籍');
       impBtn.onclick = e => {
         e.preventDefault();
         e.stopPropagation();

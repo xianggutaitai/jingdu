@@ -96,10 +96,39 @@ html[data-view="library"] #reader{ display:none }
   font-size:1.78em; font-weight:600; letter-spacing:.18em; margin-right:auto;
   color:var(--fg);
 }
-.lib-tools{ display:flex; gap:.55em; align-items:center; flex-wrap:wrap }
-.lib-tools .inp{ width:14em; background:color-mix(in srgb, var(--fg) 3.5%, var(--bg)); border-color:color-mix(in srgb, var(--line) 75%, transparent) }
-.lib-tools .btn.ghost{ border-color:color-mix(in srgb, var(--line) 75%, transparent); color:color-mix(in srgb, var(--fg) 82%, var(--muted)) }
-.lib-tools .btn.ghost:hover{ border-color:var(--accent); color:var(--accent) }
+.lib-tools{ display:flex; gap:.48em; align-items:center; flex-wrap:wrap }
+.lib-tools .inp{ width:14.5em; background:color-mix(in srgb, var(--fg) 3.5%, var(--bg)); border-color:color-mix(in srgb, var(--line) 75%, transparent) }
+.lib-ic-btn{
+  position:relative; width:36px; height:36px; padding:0; border-radius:50%;
+  display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;
+  background:color-mix(in srgb, var(--fg) 5.2%, transparent);
+  color:color-mix(in srgb, var(--fg) 84%, var(--muted));
+  border:1px solid transparent;
+  transition:background .16s ease, color .16s ease, transform .12s ease;
+}
+.lib-ic-btn:hover{
+  background:color-mix(in srgb, var(--fg) 9%, transparent);
+  color:var(--accent);
+}
+.lib-ic-btn:active{ transform:scale(.93) }
+.lib-ic-btn.primary{
+  background:color-mix(in srgb, var(--accent) 13%, transparent);
+  color:var(--accent);
+}
+.lib-ic-btn.primary:hover{
+  background:var(--accent);
+  color:#fff;
+}
+.lib-ic-btn svg{
+  width:18.5px; height:18.5px; display:block;
+  fill:none; stroke:currentColor; stroke-width:1.75;
+  stroke-linecap:round; stroke-linejoin:round;
+}
+.lib-ic-btn .cloud-dot{
+  position:absolute; top:5px; right:5px; margin:0;
+  width:6.5px; height:6.5px;
+  box-shadow:0 0 0 1.6px var(--bg);
+}
 
 .dropzone{ border:1px dashed color-mix(in srgb, var(--fg) 20%, transparent); background:color-mix(in srgb, var(--card) 65%, transparent); border-radius:16px; padding:1.4em 1.6em; margin-bottom:1.8em; transition:all var(--dur) }
 .dropzone.hot{ border-color:var(--accent); background:color-mix(in srgb, var(--accent) 6%, transparent) }
@@ -992,10 +1021,9 @@ html[data-touch="1"] .seltool .colors{ gap:6px }
   letter-spacing:.04em; pointer-events:none;
 }
 
-/* 手机独立云端阅读器模式：隐藏仅限电脑宿主机本地磁盘的操作控件（保留 #btnImport 供打开微信文件） */
+/* 手机独立云端阅读器模式：隐藏仅限电脑宿主机本地磁盘的操作控件（保留 #btnImport 与 #btnCache 供手机端操作） */
 html[data-cloud-standalone="1"] #dropzone,
 html[data-cloud-standalone="1"] #btnTrash,
-html[data-cloud-standalone="1"] #btnCache,
 html[data-cloud-standalone="1"] #btnEditText,
 html[data-cloud-standalone="1"] #btnPage,
 html[data-cloud-standalone="1"] #btnSaveSimp,
@@ -1103,17 +1131,20 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   .lib-tools #libSearch:focus{
     background:var(--card); border-color:color-mix(in srgb, var(--accent) 45%, var(--line));
   }
-  /* 顶栏右侧轻量胶囊并排在「静读」标题同一行右侧 */
+  /* 顶栏右侧极简图标按钮并排在「静读」标题同一行右侧 */
+  .lib-head,
   html[data-cloud-standalone="1"] .lib-head{
-    display:flex; flex-wrap:wrap; align-items:center; gap:.65em .42em;
+    display:flex; flex-wrap:wrap; align-items:center; gap:.65em .44em;
   }
+  .lib-title,
   html[data-cloud-standalone="1"] .lib-title{ margin-right:auto }
+  .lib-tools,
   html[data-cloud-standalone="1"] .lib-tools{ display:contents }
-  html[data-cloud-standalone="1"] .lib-tools .btn{
-    order:1; padding:.36em .72em; font-size:.8em; border-radius:999px;
-    background:color-mix(in srgb, var(--fg) 5.2%, transparent);
-    border-color:transparent; color:var(--fg);
+  .lib-tools .lib-ic-btn,
+  html[data-cloud-standalone="1"] .lib-tools .lib-ic-btn{
+    order:1; width:35px; height:35px;
   }
+  .lib-tools #libSearch,
   html[data-cloud-standalone="1"] .lib-tools #libSearch{
     order:3; flex:1 1 100%; margin-top:.12em;
   }

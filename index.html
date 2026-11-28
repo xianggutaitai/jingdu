@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="icon" type="image/png" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="manifest" href="./manifest.json"/>
-<link rel="stylesheet" href="./web/style.css?v=9"/>
+<link rel="stylesheet" href="./web/style.css?v=10"/>
 <link rel="stylesheet" href="./web/share-card.css"/>
 </head>
 <body>
@@ -28,19 +28,33 @@
     <div class="lib-title">静读</div>
     <div class="lib-tools">
       <input id="libSearch" class="inp" type="search" placeholder="搜书名、作者（繁简互通）…"/>
-      <button id="btnGlobalSearch" class="btn ghost" title="在所有书的正文里搜索">全库搜正文</button>
-      <button id="btnAllNotes" class="btn ghost" title="跨书翻检所有划线和批注">笔记</button>
-      <button id="btnCloud" class="btn ghost" title="Google 云盘双端同步与手机离线管理"><span class="cloud-dot off"></span>云同步</button>
-      <button id="btnTrash" class="btn ghost" title="被删掉的书在这里">回收站</button>
-      <button id="btnCache" class="btn ghost" title="清掉可以随时重建的缓存">清缓存</button>
-      <button id="btnImport" class="btn">＋ 导入</button>
+      <button id="btnGlobalSearch" class="lib-ic-btn" title="在所有书的正文里搜索" aria-label="全库搜正文">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      </button>
+      <button id="btnCloud" class="lib-ic-btn" title="Google 云盘双端同步与离线管理" aria-label="云同步">
+        <svg viewBox="0 0 24 24"><path d="M6.5 18.5h11a4 4 0 0 0 .5-7.97A5.5 5.5 0 0 0 7.3 9.3a4.6 4.6 0 0 0-.8 9.2z"/></svg>
+        <span class="cloud-dot off"></span>
+      </button>
+      <button id="btnTrash" class="lib-ic-btn" title="回收站" aria-label="回收站">
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 3.5h5M6.5 7l.9 12a1.6 1.6 0 0 0 1.6 1.5h6a1.6 1.6 0 0 0 1.6-1.5L17.5 7"/></svg>
+      </button>
+      <button id="btnCache" class="lib-ic-btn" title="清理缓存" aria-label="清理缓存">
+        <svg viewBox="0 0 24 24">
+          <path d="M18.2 3.6l-4.1 5.6"/>
+          <path d="M9.4 7.6l6.8 5"/>
+          <path d="M9.4 7.6l-4.7 6a1.5 1.5 0 0 0 .3 2.2l4.5 3.3a1.5 1.5 0 0 0 2.2-.3l4.5-6.2"/>
+          <path d="M7.1 16.5l2-2.5M9.5 18.3l2-2.5"/>
+          <path d="M19.2 12.2v2.8M17.8 13.6h2.8"/>
+        </svg>
+      </button>
+      <button id="btnImport" class="lib-ic-btn primary" title="导入书籍" aria-label="导入书籍">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
     </div>
   </header>
 
   <div class="lib-filter">
     <button id="btnPick" class="btn ghost tiny">选择</button>
-    <select id="libraryView" class="inp tiny" aria-label="书库视图"><option value="covers">封面</option><option value="list">列表</option></select>
-    <button id="btnMobileCache" class="btn ghost tiny mobile-only-btn" type="button">清缓存</button>
     <span class="grow"></span>
     <select id="kindFilter" class="inp tiny">
       <option value="">全部格式</option>
@@ -569,19 +583,19 @@
   </div>
   <footer class="sc-foot"><span id="scStatus" role="status" aria-live="polite"></span><div><button id="scCopy" class="btn ghost">复制图片</button><button id="scShare" class="btn ghost" hidden>系统分享</button><a id="scDownload" class="btn" download="静读书摘.png">保存图片</a></div></footer>
 </dialog>
-<script src="./web/cloud.js?v=7"></script>
+<script src="./web/cloud.js?v=10"></script>
 <script src="./web/share-card.js"></script>
 <script src="./web/editor.js"></script>
 <script src="./web/image-editor.js"></script>
 <script src="./web/notes-sync.js"></script>
-<script src="./web/reading-preferences.js"></script>
+<script src="./web/reading-preferences.js?v=10"></script>
 <script src="./web/search.js"></script>
 <script src="./web/backups.js"></script>
 <script src="./web/navigation.js"></script>
 <script src="./web/import-preview.js"></script>
-<script src="./web/app.js"></script>
+<script src="./web/app.js?v=10"></script>
 <script src="./web/tts.js?v=9"></script>
-<script src="./web/mobile-import.js"></script>
-<script src="./web/mobile-ux.js"></script>
+<script src="./web/mobile-import.js?v=10"></script>
+<script src="./web/mobile-ux.js?v=10"></script>
 </body>
 </html>

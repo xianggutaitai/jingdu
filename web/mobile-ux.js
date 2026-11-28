@@ -578,8 +578,6 @@
       if (np) np.placeholder = '写下此刻的想法…';
       const lbHint = document.getElementById('lbHint');
       if (lbHint) lbHint.textContent = '双指缩放 · 双击还原';
-      const gsBtn = document.getElementById('btnGlobalSearch');
-      if (gsBtn) gsBtn.textContent = '搜书';
       const compactMap = { note: '批注', copy: '复制', quote: '引文', share: '制卡', find: '搜书' };
       for (const [act, label] of Object.entries(compactMap)) {
         const btn = document.querySelector(`#selTool button[data-act="${act}"]`);

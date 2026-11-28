@@ -63,7 +63,7 @@ function rememberLibraryView() {
   if (H.dataset.view !== 'library') return;
   libraryViewState = {
     query: $('#libSearch').value, kind: $('#kindFilter').value, sort: $('#libSort').value,
-    loaded: libraryShownCount, scroll: scrollY, view: $('#libraryView').value
+    loaded: libraryShownCount, scroll: scrollY
   };
   try { sessionStorage.setItem('jingdu.library-view', JSON.stringify(libraryViewState)); } catch {}
 }
@@ -73,7 +73,6 @@ function restoreLibraryControls() {
   $('#libSearch').value = libraryViewState.query || '';
   $('#kindFilter').value = libraryViewState.kind || '';
   $('#libSort').value = libraryViewState.sort || 'last';
-  $('#libraryView').value = libraryViewState.view || 'covers';
   libraryShownCount = Math.max(libraryBatchSize, Number(libraryViewState.loaded) || libraryBatchSize);
 }
 

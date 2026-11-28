@@ -1233,7 +1233,8 @@ $('#noteFilter').addEventListener('input', renderNotes);
 $('#noteSort').addEventListener('change', renderNotes);
 
 $('#noteAll').addEventListener('change', renderNotes);
-$('#btnAllNotes').onclick = () => { $('#noteAll').checked = true; openPanel('drawerNotes'); };
+const btnAllNotes = $('#btnAllNotes');
+if (btnAllNotes) btnAllNotes.onclick = () => { $('#noteAll').checked = true; openPanel('drawerNotes'); };
 $$('#noteColors .dot').forEach(d => d.onclick = () => {
   const c = d.dataset.c;
   if (noteColors.has(c)) noteColors.delete(c); else noteColors.add(c);
@@ -2107,7 +2108,7 @@ function renderLibrary() {
     $('#dropzone').hidden = false;
   }
   const showCount = Math.min(list.length, Math.max(libraryBatchSize, libraryShownCount));
-  $('#grid').classList.toggle('book-list', $('#libraryView').value === 'list');
+  $('#grid').classList.remove('book-list');
   $('#grid').innerHTML = list.slice(0, showCount).map(renderBookCard).join('');
   libraryRenderedCount = showCount;
   updateLibraryLoader();
@@ -2240,9 +2241,14 @@ async function showCache() {
   $$('#modalBody [data-clear]').forEach(el => el.onclick = () => doClear(el.dataset.clear));
   $('#clrAll').onclick = () => { if (confirm('全部清理？回收站里的书会被彻底删除。')) doClear('all'); };
 }
-$('#btnCache').onclick = showCache;
+$('#btnCache').onclick = () => {
+  if ((typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) && typeof window.openMobileCacheModal === 'function') {
+    window.openMobileCacheModal();
+  } else {
+    showCache();
+  }
+};
 $('#libSearch').addEventListener('input', renderLibrary);
-$('#libraryView').addEventListener('change', renderLibrary);
 $('#pickFiltered').onclick = () => { visibleBooks().forEach(item => picked.add(item.id)); renderLibrary(); };
 $('#kindFilter').addEventListener('change', renderLibrary);
 $('#libSort').addEventListener('change', renderLibrary);
