@@ -172,7 +172,7 @@
       vBtn.textContent = state.mode === 'webspeech' ? '本机男声' : vName;
     }
     const sBtn = document.getElementById('ttsSpeedBtn');
-    if (sBtn) sBtn.textContent = prefs.speed.toFixed(prefs.speed % 1 === 0 ? 1 : 2).replace(/0$/, '') + 'x';
+    if (sBtn) sBtn.textContent = (Number.isInteger(prefs.speed) ? prefs.speed.toFixed(1) : String(prefs.speed)) + 'x';
 
     const syncBtn = document.getElementById('ttsCloudPackBtn');
     if (syncBtn) {
