@@ -50,7 +50,20 @@ let chapterLoadEpoch = 0;
 // for a book this tab has never opened. Keep an in-memory fallback if storage is blocked.
 const tabReadingPositions = new Map();
 let readerNavigation = 0, readerPositionEpoch = 0, readerRestoring = false;
+let closeBookCleanupT = 0, lastClosedBookId = '';
 try { history.scrollRestoration = 'manual'; } catch {}
+
+// 全局异常自愈边界：防止偶发网络中断或第三方扩展异常导致恢复锁死在半途状态
+window.addEventListener('unhandledrejection', ev => {
+  if (readerRestoring && !loading) {
+    setTimeout(() => { readerRestoring = false; }, 600);
+  }
+  const msg = String(ev?.reason?.message || ev?.reason || '');
+  if (/AbortError|ResizeObserver/i.test(msg)) ev.preventDefault?.();
+});
+window.addEventListener('error', () => {
+  if (loading) setTimeout(() => { loading = false; }, 800);
+});
 function readTabProgress(bid) {
   let p = tabReadingPositions.get(bid);
   if (!p) { try { p = JSON.parse(sessionStorage.getItem('jingdu.reading.'+bid) || 'null'); } catch {} }
@@ -1769,6 +1782,18 @@ function jumpChapter(d) {
 /* keepBack：从另一本书跳过来的，别把返回栈清掉（否则「↩返回」回不去上一本）。
    从书库点开一本书时不传，那种情况本来就该重新开始。 */
 async function openBook(id, keepBack) {
+  if (closeBookCleanupT) {
+    clearTimeout(closeBookCleanupT);
+    closeBookCleanupT = 0;
+  }
+  $('#reader').classList.remove('book-closing-layer', 'book-open-enter');
+  $('#page').style.marginTop = '';
+  $('#library').classList.remove('shelf-return-enter');
+  if (H.dataset.view === 'library' && typeof CSS !== 'undefined' && CSS.escape) {
+    const cardEl = document.querySelector(`#grid .card[data-id="${CSS.escape(id)}"]`);
+    if (cardEl) cardEl.classList.add('opening-card');
+    $('#library').classList.add('shelf-leaving');
+  }
   persistNotes();
   rememberLibraryView();
   rememberTabProgress();
@@ -1802,9 +1827,14 @@ async function openBook(id, keepBack) {
   updateNoteSaveStatus();
   srcMap = {};
   book.spine.forEach(s => { if (s.src) srcMap[s.src] = s.i; });
+  $('#library').classList.remove('shelf-leaving');
+  $$('#grid .card.opening-card').forEach(el => el.classList.remove('opening-card'));
   H.dataset.view = 'reader';
   $('#reader').hidden = false;
   $('#library').hidden = true;
+  $('#reader').classList.remove('book-open-enter');
+  void $('#reader').offsetWidth;
+  $('#reader').classList.add('book-open-enter');
   $('#tbTitle').textContent = book.title + (book.author ? '　·　' + book.author : '');
   document.title = book.title + ' · 静读';
   updateBadge();
@@ -1843,23 +1873,55 @@ async function openBook(id, keepBack) {
   if (book.note) setTimeout(() => toast(book.note, 6000), 500);
   if (book.editWarnings?.length) setTimeout(() => toast(book.editWarnings[0] + '；点改文 → 修订记录查看', 8000), 600);
   location.hash = '#/book/' + encodeURIComponent(id);
+  } catch (err) {
+    $('#library').classList.remove('shelf-leaving');
+    $$('#grid .card.opening-card').forEach(el => el.classList.remove('opening-card'));
+    throw err;
   } finally { if (navigation === readerNavigation) readerRestoring = false; }
 }
 
 function toLibrary() {
+  const closingBid = book?.id || '';
+  const wasReaderVisible = !$('#reader').hidden && H.dataset.view === 'reader';
+  const savedReaderY = window.scrollY || 0;
+  const allowMotion = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
   persistNotes();
   flushProgress();
   readerNavigation++; readerRestoring = false;
   chapterLoadEpoch++;
   setParagraphEditMode(false);
   H.dataset.view = 'library';
-  $('#reader').hidden = true;
   $('#library').hidden = false;
+  $('#library').classList.remove('shelf-leaving', 'shelf-return-enter');
   document.title = '静读';
   closePanels(); closeNotePop(); clearSelTool();
   book = null;
-  // 进度已在隐藏前落盘；释放正文而不是只用 hidden 隐藏它。
-  doc.replaceChildren();
+  lastClosedBookId = closingBid;
+
+  if (wasReaderVisible && allowMotion) {
+    $('#library').classList.add('shelf-return-enter');
+    $('#reader').classList.remove('book-open-enter');
+    $('#page').style.marginTop = (-savedReaderY) + 'px';
+    $('#reader').classList.add('book-closing-layer');
+    clearTimeout(closeBookCleanupT);
+    closeBookCleanupT = setTimeout(() => {
+      closeBookCleanupT = 0;
+      if (H.dataset.view === 'library' && !book) {
+        $('#reader').classList.remove('book-closing-layer');
+        $('#reader').hidden = true;
+        $('#page').style.marginTop = '';
+        doc.replaceChildren();
+      }
+      $('#library').classList.remove('shelf-return-enter');
+    }, 245);
+  } else {
+    $('#reader').classList.remove('book-closing-layer', 'book-open-enter');
+    $('#reader').hidden = true;
+    $('#page').style.marginTop = '';
+    doc.replaceChildren();
+  }
+
   loadedSet.clear(); chapterRevisions.clear();
   firstCh = 0; lastCh = -1; loading = false;
   srcMap = {};
@@ -1873,7 +1935,17 @@ function toLibrary() {
   applySettings();
   updateNoteSaveStatus();
   const returnPosition = { ...libraryViewState };
-  loadLibrary().then(() => { libraryViewState = returnPosition; restoreLibraryScroll(); });
+  loadLibrary().then(() => {
+    libraryViewState = returnPosition;
+    restoreLibraryScroll();
+    if (closingBid && allowMotion && typeof CSS !== 'undefined' && CSS.escape) {
+      const closedCard = document.querySelector(`#grid .card[data-id="${CSS.escape(closingBid)}"]`);
+      if (closedCard) {
+        closedCard.classList.add('just-closed');
+        setTimeout(() => closedCard.classList.remove('just-closed'), 420);
+      }
+    }
+  });
 }
 
 /* ══════════════ 多选 ══════════════ */

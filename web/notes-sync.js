@@ -124,10 +124,21 @@ function initNoteSync() {
   window.addEventListener('storage', event => {
     if (event.key?.startsWith(noteOutboxPrefix)) updateNoteSaveStatus();
   });
-  window.addEventListener('pagehide', () => {
+  const beaconFlushPendingNotes = () => {
     for (const entry of readNoteOutbox().values()) {
-      const body = new Blob([JSON.stringify(entry)], { type: 'application/json' });
-      navigator.sendBeacon?.('/api/book/' + encodeURIComponent(entry.bid) + '/notes', body);
+      try {
+        const body = new Blob([JSON.stringify(entry)], { type: 'application/json' });
+        navigator.sendBeacon?.('/api/book/' + encodeURIComponent(entry.bid) + '/notes', body);
+      } catch { }
+    }
+  };
+  window.addEventListener('pagehide', beaconFlushPendingNotes);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      beaconFlushPendingNotes();
+      persistNotes();
+    } else {
+      persistNotes();
     }
   });
   window.addEventListener('beforeunload', event => {

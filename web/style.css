@@ -80,24 +80,62 @@ button{ background:none; border:0; cursor:pointer }
 .muted{ color:var(--muted) }
 .grow{ flex:1 }
 
-/* ══════════════ 书库 ══════════════ */
+/* ══════════════ 书库与开合书渐隐转场动效 ══════════════ */
 html[data-view="reader"] #library{ display:none }
-html[data-view="library"] #reader{ display:none }
+html[data-view="library"] #reader:not(.book-closing-layer){ display:none }
 
 @keyframes calmViewFade{ from{ opacity:.01 } to{ opacity:1 } }
+@keyframes bookOpenFadeIn{
+  from{ opacity:0; transform:scale(.974) translateY(9px) }
+  to{ opacity:1; transform:scale(1) translateY(0) }
+}
+@keyframes bookCloseFadeOut{
+  from{ opacity:1; transform:scale(1) translateY(0) }
+  to{ opacity:0; transform:scale(.968) translateY(8px) }
+}
+@keyframes shelfReturnFadeIn{
+  from{ opacity:0; transform:scale(.988) }
+  to{ opacity:1; transform:scale(1) }
+}
+@keyframes closedCoverSettle{
+  0%{ transform:scale(1.045) translateY(-3px) }
+  100%{ transform:scale(1) translateY(0) }
+}
 @media (prefers-reduced-motion:no-preference){
-  #library,#reader{ animation:calmViewFade .22s ease-out }
+  #library.shelf-leaving{
+    opacity:.18; transform:scale(.988);
+    transition:opacity .17s ease, transform .19s ease;
+    pointer-events:none;
+  }
+  #grid .card.opening-card .cover{
+    transform:scale(1.04) translateY(-3px);
+    box-shadow:0 16px 34px -10px rgba(25,18,10,.38);
+    transition:transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease;
+  }
+  #reader.book-open-enter{
+    animation:bookOpenFadeIn .28s cubic-bezier(.22,1,.36,1) both;
+    transform-origin:50% 24vh;
+  }
+  #reader.book-closing-layer{
+    display:block !important;
+    position:fixed; inset:0; z-index:62;
+    overflow:hidden; pointer-events:none;
+    background:var(--bg);
+    transform-origin:50% 28vh;
+    animation:bookCloseFadeOut .24s cubic-bezier(.32,0,.67,0) forwards;
+  }
+  #library.shelf-return-enter{
+    animation:shelfReturnFadeIn .26s cubic-bezier(.22,1,.36,1) both;
+  }
+  #grid .card.just-closed .cover{
+    animation:closedCoverSettle .36s cubic-bezier(.22,1,.36,1);
+  }
 }
 
-#library{ max-width:1160px; margin:0 auto; padding:2.6em 2.2em 6em }
-.lib-head{ display:flex; align-items:center; gap:1em; flex-wrap:wrap; margin-bottom:1.5em }
-.lib-title{
-  font-family:"Songti SC","STSong","Noto Serif SC","SimSun",Georgia,serif;
-  font-size:1.78em; font-weight:600; letter-spacing:.18em; margin-right:auto;
-  color:var(--fg);
-}
-.lib-tools{ display:flex; gap:.48em; align-items:center; flex-wrap:wrap }
-.lib-tools .inp{ width:14.5em; background:color-mix(in srgb, var(--fg) 3.5%, var(--bg)); border-color:color-mix(in srgb, var(--line) 75%, transparent) }
+#library{ max-width:1160px; margin:0 auto; padding:2.4em 2.2em 6em }
+.lib-head{ display:flex; align-items:center; gap:.8em; margin-bottom:1.35em }
+.lib-tools{ display:flex; width:100%; gap:.48em; align-items:center; flex-wrap:wrap }
+.lib-tools #libSearch{ width:min(19em, 100%); margin-right:auto; background:color-mix(in srgb, var(--fg) 3.8%, var(--bg)); border-color:color-mix(in srgb, var(--line) 75%, transparent) }
 .lib-ic-btn{
   position:relative; width:36px; height:36px; padding:0; border-radius:50%;
   display:inline-flex; align-items:center; justify-content:center; flex-shrink:0;
@@ -1267,26 +1305,24 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
 @media (max-width:760px){
   .mobile-only-chk{ display:inline-flex }
 
-  /* 1. 书架顶栏：留足四周呼吸感，收掉厚重线框，呈现温润纸本画册感 */
+  /* 1. 书架顶栏：去掉左上角冗余文字标题，搜索框与右侧圆钮浓缩为舒展单行 */
   #library{
-    padding:calc(1.2em + env(safe-area-inset-top, 0px)) 1.35em calc(5em + env(safe-area-inset-bottom, 0px));
+    padding:calc(1.05em + env(safe-area-inset-top, 0px)) 1.35em calc(5em + env(safe-area-inset-bottom, 0px));
   }
-  .lib-head{
-    display:grid; grid-template-columns:auto 1fr;
-    align-items:center; gap:.7em .75em; margin-bottom:.85em;
+  .lib-head,
+  html[data-cloud-standalone="1"] .lib-head{
+    display:flex; align-items:center; gap:.5em; margin-bottom:.85em;
   }
-  .lib-title{
-    font-family:"Songti SC","STSong","Noto Serif SC","SimSun",Georgia,serif;
-    font-size:1.52em; font-weight:600; letter-spacing:.18em; margin:0;
+  .lib-tools,
+  html[data-cloud-standalone="1"] .lib-tools{
+    display:flex; flex-wrap:nowrap; align-items:center; gap:.42em; width:100%;
   }
-  .lib-tools{
-    display:contents;
-  }
-  .lib-tools #libSearch{
-    grid-column:1 / -1; order:2; width:100%;
-    border-radius:12px; padding:.58em .95em;
+  .lib-tools #libSearch,
+  html[data-cloud-standalone="1"] .lib-tools #libSearch{
+    order:0; flex:1 1 0; min-width:0; width:auto; margin:0;
+    border-radius:999px; padding:.52em .95em;
     background:color-mix(in srgb, var(--fg) 5.2%, var(--bg));
-    border:1px solid transparent; font-size:.95em;
+    border:1px solid transparent; font-size:.93em;
   }
   .lib-tools #libSearch::placeholder{
     color:color-mix(in srgb, var(--muted) 82%, transparent);
@@ -1294,22 +1330,9 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   .lib-tools #libSearch:focus{
     background:var(--card); border-color:color-mix(in srgb, var(--accent) 45%, var(--line));
   }
-  /* 顶栏右侧极简图标按钮并排在「静读」标题同一行右侧 */
-  .lib-head,
-  html[data-cloud-standalone="1"] .lib-head{
-    display:flex; flex-wrap:wrap; align-items:center; gap:.65em .44em;
-  }
-  .lib-title,
-  html[data-cloud-standalone="1"] .lib-title{ margin-right:auto }
-  .lib-tools,
-  html[data-cloud-standalone="1"] .lib-tools{ display:contents }
   .lib-tools .lib-ic-btn,
   html[data-cloud-standalone="1"] .lib-tools .lib-ic-btn{
-    order:1; width:35px; height:35px;
-  }
-  .lib-tools #libSearch,
-  html[data-cloud-standalone="1"] .lib-tools #libSearch{
-    order:3; flex:1 1 100%; margin-top:.12em;
+    order:1; width:35px; height:35px; flex:0 0 35px;
   }
 
   /* 筛选副栏：轻淡留白，退居书封背后不抢视线 */

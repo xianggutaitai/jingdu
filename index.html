@@ -12,11 +12,12 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
 <meta name="apple-mobile-web-app-title" content="静读"/>
 <meta name="format-detection" content="telephone=no"/>
+<meta name="referrer" content="no-referrer"/>
 <meta name="theme-color" content="#f7f4ee"/>
 <link rel="apple-touch-icon" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="icon" type="image/png" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="manifest" href="./manifest.json"/>
-<link rel="stylesheet" href="./web/style.css?v=15"/>
+<link rel="stylesheet" href="./web/style.css?v=16"/>
 <link rel="stylesheet" href="./web/share-card.css"/>
 </head>
 <body>
@@ -25,9 +26,8 @@
 <section id="library">
   <div id="pullRefreshHint" class="pull-hint" hidden>↓ 下拉同步云端书架与进度</div>
   <header class="lib-head">
-    <div class="lib-title">静读</div>
     <div class="lib-tools">
-      <input id="libSearch" class="inp" type="search" placeholder="搜书名、作者（繁简互通）…"/>
+      <input id="libSearch" class="inp" type="search" placeholder="搜书名、作者…"/>
       <button id="btnGlobalSearch" class="lib-ic-btn" title="在所有书的正文里搜索" aria-label="全库搜正文">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
       </button>
@@ -641,19 +641,19 @@
   </div>
 </div>
 
-<script src="./web/cloud.js?v=10"></script>
+<script src="./web/cloud.js?v=16"></script>
 <script src="./web/share-card.js"></script>
 <script src="./web/editor.js"></script>
 <script src="./web/image-editor.js"></script>
-<script src="./web/notes-sync.js"></script>
+<script src="./web/notes-sync.js?v=16"></script>
 <script src="./web/reading-preferences.js?v=12"></script>
 <script src="./web/search.js"></script>
 <script src="./web/backups.js"></script>
 <script src="./web/navigation.js"></script>
 <script src="./web/import-preview.js"></script>
-<script src="./web/app.js?v=15"></script>
+<script src="./web/app.js?v=16"></script>
 <script src="./web/tts.js?v=15"></script>
 <script src="./web/mobile-import.js?v=10"></script>
-<script src="./web/mobile-ux.js?v=15"></script>
+<script src="./web/mobile-ux.js?v=16"></script>
 </body>
 </html>

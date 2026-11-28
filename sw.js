@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-v15';
+const SHELL_CACHE = 'jingdu-shell-v16';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -14,25 +14,25 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './web/style.css?v=15',
+  './web/style.css?v=16',
   './web/share-card.css',
   './web/t2s-map.json',
   './web/icon-180.png',
   './web/icon-512.png',
-  './web/cloud.js?v=10',
+  './web/cloud.js?v=16',
   './web/share-card.js',
   './web/editor.js',
   './web/image-editor.js',
-  './web/notes-sync.js',
+  './web/notes-sync.js?v=16',
   './web/reading-preferences.js?v=12',
   './web/search.js',
   './web/backups.js',
   './web/navigation.js',
   './web/import-preview.js',
-  './web/app.js?v=15',
+  './web/app.js?v=16',
   './web/tts.js?v=15',
   './web/mobile-import.js?v=10',
-  './web/mobile-ux.js?v=15'
+  './web/mobile-ux.js?v=16'
 ];
 
 let dbPromise = null;
@@ -50,7 +50,12 @@ function openDB() {
       if (!db.objectStoreNames.contains('texts')) db.createObjectStore('texts');
       if (!db.objectStoreNames.contains('notes')) db.createObjectStore('notes');
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { dbPromise = null; };
+      db.onversionchange = () => { try { db.close(); } catch { } dbPromise = null; };
+      resolve(db);
+    };
     req.onerror = () => {
       dbPromise = null;
       reject(req.error);

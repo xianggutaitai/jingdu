@@ -132,7 +132,10 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         };
         req.onsuccess = () => {
           clearTimeout(fallbackTimer);
-          if (!settled) { settled = true; resolve(req.result); }
+          const db = req.result;
+          db.onclose = () => { dbInst = null; };
+          db.onversionchange = () => { try { db.close(); } catch { } dbInst = null; };
+          if (!settled) { settled = true; resolve(db); }
         };
         req.onerror = () => {
           clearTimeout(fallbackTimer);
@@ -150,36 +153,59 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return dbInst;
   }
 
-  async function idbGet(store, key) {
+  async function idbGet(store, key, retried = false) {
     const db = await openCloudDB();
     if (!db) return memFallback[store]?.get(key);
-    return new Promise((res, rej) => {
-      const req = db.transaction(store, 'readonly').objectStore(store).get(key);
-      req.onsuccess = () => res(req.result);
-      req.onerror = () => rej(req.error);
-    });
+    try {
+      return await new Promise((res, rej) => {
+        const req = db.transaction(store, 'readonly').objectStore(store).get(key);
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+    } catch (err) {
+      if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
+        dbInst = null;
+        return idbGet(store, key, true);
+      }
+      return memFallback[store]?.get(key);
+    }
   }
 
-  async function idbSet(store, key, val) {
+  async function idbSet(store, key, val, retried = false) {
     memFallback[store]?.set(key, val);
     const db = await openCloudDB();
     if (!db) return;
-    return new Promise((res, rej) => {
-      const tx = db.transaction(store, 'readwrite');
-      tx.objectStore(store).put(val, key);
-      tx.oncomplete = () => res();
-      tx.onerror = () => rej(tx.error);
-    });
+    try {
+      await new Promise((res, rej) => {
+        const tx = db.transaction(store, 'readwrite');
+        tx.objectStore(store).put(val, key);
+        tx.oncomplete = () => res();
+        tx.onerror = () => rej(tx.error);
+      });
+    } catch (err) {
+      if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
+        dbInst = null;
+        return idbSet(store, key, val, true);
+      }
+    }
   }
 
-  async function idbGetAllKeys(store) {
+  async function idbGetAllKeys(store, retried = false) {
     const db = await openCloudDB();
     if (!db) return [...(memFallback[store]?.keys() || [])];
-    return new Promise((res, rej) => {
-      const req = db.transaction(store, 'readonly').objectStore(store).getAllKeys();
-      req.onsuccess = () => res(req.result || []);
-      req.onerror = () => rej(req.error);
-    });
+    try {
+      return await new Promise((res, rej) => {
+        const req = db.transaction(store, 'readonly').objectStore(store).getAllKeys();
+        req.onsuccess = () => res(req.result || []);
+        req.onerror = () => rej(req.error);
+      });
+    } catch (err) {
+      if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
+        dbInst = null;
+        return idbGetAllKeys(store, true);
+      }
+      return [...(memFallback[store]?.keys() || [])];
+    }
   }
 
   const coverUrlMap = new Map(); // bid -> objectURL（常驻内存，保证手机书架切回/重绘时封面 0ms 同步直出）
