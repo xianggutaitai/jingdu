@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-v19';
+const SHELL_CACHE = 'jingdu-shell-v20';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -14,7 +14,7 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './web/style.css?v=19',
+  './web/style.css?v=20',
   './web/share-card.css',
   './web/t2s-map.json',
   './web/icon-180.png',

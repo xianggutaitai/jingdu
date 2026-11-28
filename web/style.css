@@ -331,6 +331,16 @@ html[data-chrome="0"] #topbar{ transform:translateY(-105%); opacity:0 }
 }
 html[data-chrome="0"] #statusbar{ transform:translateY(105%); opacity:0 }
 #statusbar span{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+@media (min-width:761px){
+  #statusbar{
+    display:grid;
+    grid-template-columns:1fr auto 1fr;
+    align-items:center;
+  }
+  #statusbar #stChapter{ grid-column:1; justify-self:start; max-width:100% }
+  #statusbar #stPct{ grid-column:2; justify-self:center; font-variant-numeric:tabular-nums }
+  #statusbar #stChap{ grid-column:3; justify-self:end }
+}
 
 /* ── 版心 ── */
 #page{
@@ -1184,7 +1194,8 @@ html[data-touch="1"] .seltool .colors{ gap:6px }
   display:inline-block; width:6px; height:6px; border-radius:50%;
   margin-right:.38em; vertical-align:middle; background:var(--muted); opacity:.55;
 }
-.cloud-dot.ok{ background:#5c8a6c; opacity:.88 }
+.cloud-dot.ok,
+.cloud-dot.off{ display:none !important }
 .cloud-dot.err{ background:#b85244; opacity:.9 }
 .cloud-dot.syncing{
   background:var(--accent); opacity:1;
@@ -1232,7 +1243,8 @@ html[data-touch="1"] .seltool .colors{ gap:6px }
   letter-spacing:.04em; pointer-events:none;
 }
 
-/* 手机独立云端阅读器模式：隐藏仅限电脑宿主机本地磁盘的操作控件（保留 #btnImport 与 #btnCache 供手机端操作） */
+/* 手机独立云端阅读器模式：隐藏仅限电脑端的云盘配置按钮及宿主机磁盘操作控件（保留 #btnImport 与 #btnCache 供手机端操作） */
+html[data-cloud-standalone="1"] #btnCloud,
 html[data-cloud-standalone="1"] #dropzone,
 html[data-cloud-standalone="1"] #btnTrash,
 html[data-cloud-standalone="1"] #btnEditText,
