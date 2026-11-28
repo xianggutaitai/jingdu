@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="icon" type="image/png" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="manifest" href="./manifest.json"/>
-<link rel="stylesheet" href="./web/style.css?v=7"/>
+<link rel="stylesheet" href="./web/style.css?v=9"/>
 <link rel="stylesheet" href="./web/share-card.css"/>
 </head>
 <body>
@@ -180,8 +180,42 @@
   <button id="btnBackJump" class="backjump" hidden title="回到跳转前的位置 (Backspace)">↩ 返回</button>
   <button id="btnForwardJump" class="backjump" hidden title="前往刚才返回的位置">前进 ↪</button>
 
+  <!-- iOS 18+ 原生 Taptic Engine 震动反馈隐形触发开关 -->
+  <div class="tts-haptic-host" aria-hidden="true">
+    <input type="checkbox" id="ttsHapticSwitch" switch tabindex="-1"/>
+    <label for="ttsHapticSwitch" id="ttsHapticLabel"></label>
+  </div>
+
   <!-- 听书倍速滑块、嗓音直选与定时播完关闭浮层 -->
   <div id="ttsPop" class="tts-pop" role="dialog" aria-label="听书调节与定时" hidden>
+    <div class="tts-pop-sec">
+      <div class="tts-spd-top">
+        <span class="tts-spd-title">语速设置</span>
+        <label class="tts-book-only">
+          <span>仅应用到当前书籍</span>
+          <input type="checkbox" id="ttsSpeedBookOnly" switch/>
+          <i class="tts-ios-sw" aria-hidden="true"></i>
+        </label>
+      </div>
+      <div class="tts-spd-pill" id="ttsSpeedPill">
+        <span class="tts-spd-edge">慢</span>
+        <div class="tts-spd-rail">
+          <div class="tts-spd-marks" id="ttsSpeedMarks" aria-hidden="true">
+            <span class="tick" data-ms="0.9"><i></i></span>
+            <span class="num" data-ms="1.0">1.0</span>
+            <span class="tick" data-ms="1.1"><i></i></span>
+            <span class="tick" data-ms="1.2"><i></i></span>
+            <span class="num" data-ms="1.3">1.3</span>
+            <span class="tick" data-ms="1.4"><i></i></span>
+            <span class="tick" data-ms="1.5"><i></i></span>
+            <span class="num" data-ms="1.6">1.6</span>
+          </div>
+          <div class="tts-spd-thumb" id="ttsSpeedThumb" aria-hidden="true"><b id="ttsSpeedVal">1.0</b></div>
+          <input type="range" id="ttsSpeedRange" min="0.9" max="1.6" step="0.1" value="1.0" aria-label="朗读倍速滑块"/>
+        </div>
+        <span class="tts-spd-edge">快</span>
+      </div>
+    </div>
     <div class="tts-pop-sec">
       <div class="tts-pop-head">
         <span>男声嗓音</span>
@@ -191,16 +225,6 @@
         <button type="button" data-vkey="yunjian">磁性男声</button>
         <button type="button" data-vkey="yunyang">低沉醇厚</button>
         <button type="button" data-vkey="brian">沉稳温润</button>
-      </div>
-    </div>
-    <div class="tts-pop-sec">
-      <div class="tts-pop-head">
-        <span>朗读语速</span>
-        <b id="ttsSpeedVal">1.0x</b>
-      </div>
-      <input type="range" id="ttsSpeedRange" min="0.9" max="1.6" step="0.1" value="1.0" aria-label="朗读倍速滑块"/>
-      <div class="tts-speed-ticks" aria-hidden="true">
-        <span>0.9</span><span>1.0</span><span>1.1</span><span>1.2</span><span>1.3</span><span>1.4</span><span>1.5</span><span>1.6</span>
       </div>
     </div>
     <div class="tts-pop-sec">
@@ -219,22 +243,40 @@
     </div>
   </div>
 
-  <!-- 极简禅意听书浮条（仅开启朗读时浮现） -->
+  <!-- 极简禅意听书浮卡（含章节进度条、快退10s/快进10s、音色/倍速/定时） -->
   <div id="ttsBar" class="tts-bar" role="region" aria-label="听书控制" hidden>
-    <button type="button" class="tts-ic" id="ttsPrev" title="上一段" aria-label="上一段">
-      <svg viewBox="0 0 24 24"><path d="M6 6v12M18 6l-8.5 6L18 18z"/></svg>
-    </button>
-    <button type="button" class="tts-main" id="ttsPlayPause" title="播放 / 暂停 (L)" aria-label="暂停朗读">
-      <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
-    </button>
-    <button type="button" class="tts-ic" id="ttsNext" title="下一段" aria-label="下一段">
-      <svg viewBox="0 0 24 24"><path d="M18 6v12M6 6l8.5 6L6 18z"/></svg>
-    </button>
-    <span class="tts-sep"></span>
-    <button type="button" class="tts-pill" id="ttsVoiceBtn" title="切换磁性男声音色">磁性男声</button>
-    <button type="button" class="tts-pill" id="ttsSpeedBtn" title="调节语速 (0.9x~1.6x)">1.0x</button>
-    <button type="button" class="tts-pill" id="ttsTimerBtn" title="定时播完关闭">定时</button>
-    <button type="button" class="tts-ic tts-close" id="ttsClose" title="结束听书" aria-label="结束听书">✕</button>
+    <div class="tts-prog-row">
+      <span class="tts-time" id="ttsTimeCur">00:00</span>
+      <input type="range" id="ttsProgRange" class="tts-prog-range" min="0" max="1000" step="1" value="0" aria-label="本章朗读进度"/>
+      <span class="tts-time" id="ttsTimeTot">00:00</span>
+    </div>
+    <div class="tts-ctrl-row">
+      <div class="tts-transport">
+        <button type="button" class="tts-ic tts-skip10" id="ttsRew10" title="快退 10 秒" aria-label="快退10秒">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 4.8a8.2 8.2 0 1 0 7.7 5.4"/>
+            <path d="M12 1.8L8.4 4.8 12 7.8"/>
+            <text x="12" y="15.8" text-anchor="middle" font-size="7.2" font-weight="650" fill="currentColor" stroke="none">10</text>
+          </svg>
+        </button>
+        <button type="button" class="tts-main" id="ttsPlayPause" title="播放 / 暂停 (L)" aria-label="暂停朗读">
+          <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
+        </button>
+        <button type="button" class="tts-ic tts-skip10" id="ttsFwd10" title="快进 10 秒" aria-label="快进10秒">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 4.8a8.2 8.2 0 1 1-7.7 5.4"/>
+            <path d="M12 1.8l3.6 3-3.6 3"/>
+            <text x="12" y="15.8" text-anchor="middle" font-size="7.2" font-weight="650" fill="currentColor" stroke="none">10</text>
+          </svg>
+        </button>
+      </div>
+      <div class="tts-pills">
+        <button type="button" class="tts-pill" id="ttsVoiceBtn" title="切换磁性男声音色">磁性男声</button>
+        <button type="button" class="tts-pill" id="ttsSpeedBtn" title="调节语速 (0.9x~1.6x)">1.0x</button>
+        <button type="button" class="tts-pill" id="ttsTimerBtn" title="定时播完关闭">定时</button>
+        <button type="button" class="tts-ic tts-close" id="ttsClose" title="结束听书" aria-label="结束听书">✕</button>
+      </div>
+    </div>
   </div>
 
 </section>
@@ -538,7 +580,7 @@
 <script src="./web/navigation.js"></script>
 <script src="./web/import-preview.js"></script>
 <script src="./web/app.js"></script>
-<script src="./web/tts.js?v=7"></script>
+<script src="./web/tts.js?v=9"></script>
 <script src="./web/mobile-import.js"></script>
 <script src="./web/mobile-ux.js"></script>
 </body>

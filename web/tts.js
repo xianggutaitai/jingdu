@@ -1,13 +1,11 @@
-/* ══════════════ 静读 · 手机端超拟人磁性男声听书引擎 (tts.js v7) ══════════════
- * 彻底根治 Google AI Studio 免费层 `gemini-2.5-flash-preview-tts` (3 RPM / 15 RPD) 频繁报 Quota 超限的问题：
- * 1. 首选直连 Google Gemini Live 原生音频流通道（`BidiGenerateContent` WebSocket，`gemini-2.5-flash-native-audio`）：
- *    - 共享同一枚 `AIza...` 免费密钥，尊享独立高频配额池（高达 1,000,000 TPM，无 3 RPM / 15 RPD 苛刻卡点）；
- *    - 动态探测账号可用模型列表（`/v1beta/models`），单长连接复用零握手开销，切换男声秒断旧流重连新声；
- *    - 严格 `<tts>...</tts>` 原文朗读锁定（温度 0.15），遇到书中问句（如「王宁是谁」）绝不抢答闲聊，逐字原声演播；
- *    - 采用同步 `ArrayBuffer` 帧解码（`ws.binaryType = 'arraybuffer'`），彻底杜绝异步 Blob 乱序丢尾音。
- * 2. 双通道智能兜底 + 指数退避重试：若网络环境拦截 WebSocket，自动无缝降级至 REST 通道并自动消化 429 重试等待，友好中文提示。
- * 3. IndexedDB 本地持久化语音缓存池（最多缓存最近 80 段已合成语音）：回退重听、切换音色往返对比 0ms 零配额消耗。
- * 4. 0.9x ～ 1.6x（0.1 步进）自由拉动保调倍速滑块 + 定时播完关闭（播完本章 / 15～60 分钟到点播完本句柔和收尾）。
+/* ══════════════ 静读 · 手机端超拟人磁性男声听书引擎 (tts.js v8) ══════════════
+ * 核心特性：
+ * 1. 全章可视化朗读进度条 + 快退 10s / 快进 10s 精准跳转：
+ *    - 结合已播句子真实时长与动态字速校准，平滑展示 `当前时间 / 本章总长`，支持拖拽定位与段落同步高亮；
+ *    - 快退 10 秒 / 快进 10 秒支持在当前句音频内 0ms 瞬时跳转，跨句时自动衔接本地 IndexedDB 已缓存音频精准落位。
+ * 2. 胶囊内嵌圆盘倍速滑块（0.9x ～ 1.6x，每 0.1 一档）+「仅应用到当前书籍」独立记忆 + 真机触感震动反馈：
+ *    - 同时驱动 iOS 18+ WebKit `<input type="checkbox" switch>` 原生 Taptic Engine 线性马达与 Android `navigator.vibrate`，每滑过一个 0.1 档位均有清脆震感！
+ * 3. Google Gemini Live 原生音频长连接（百万 Token/分钟，告别 3 RPM 配额报错）+ 极速换嗓音 + 定时播完关闭。
  */
 'use strict';
 
@@ -28,7 +26,7 @@
     {
       key: 'yunjian',
       label: '磁性男声',
-      geminiVoice: 'Charon',                         // Gemini 2.5/2.0 低沉磁性男声
+      geminiVoice: 'Charon',
       gemini20Voice: 'Charon',
       gcloudVoice: 'cmn-CN-Chirp3-HD-Charon',
       gcloudFallback: 'cmn-CN-Wavenet-B',
@@ -42,7 +40,7 @@
     {
       key: 'yunyang',
       label: '低沉醇厚',
-      geminiVoice: 'Orus',                           // Gemini 2.5 沉稳醇厚男声（2.0 回退 Fenrir 浑厚男低音）
+      geminiVoice: 'Orus',
       gemini20Voice: 'Fenrir',
       gcloudVoice: 'cmn-CN-Chirp3-HD-Orus',
       gcloudFallback: 'cmn-CN-Wavenet-C',
@@ -56,7 +54,7 @@
     {
       key: 'brian',
       label: '沉稳温润',
-      geminiVoice: 'Iapetus',                        // Gemini 2.5 清朗温润男声（2.0 回退 Puck 温和男声）
+      geminiVoice: 'Iapetus',
       gemini20Voice: 'Puck',
       gcloudVoice: 'cmn-CN-Chirp3-HD-Puck',
       gcloudFallback: 'cmn-CN-Wavenet-B',
@@ -75,10 +73,32 @@
     return Math.min(1.6, Math.max(0.9, Math.round(n * 10) / 10));
   };
 
+  /* ══════════════ 跨平台真机触觉震动引擎（iOS Taptic Engine + Android Vibrate） ══════════════ */
+  const isAppleTouch = typeof navigator !== 'undefined' && (
+    /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+  let lastHapticAt = 0;
+  function triggerHaptic(minGapMs = 28) {
+    const now = performance.now();
+    if (now - lastHapticAt < minGapMs) return;
+    lastHapticAt = now;
+    try {
+      if (!isAppleTouch && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(10);
+      } else {
+        const lbl = document.getElementById('ttsHapticLabel');
+        if (lbl) lbl.click();
+      }
+    } catch { }
+  }
+
   let prefs = {
     voice: 'yunjian',
     speed: 1.0,
-    provider: 'google', // 'google' | 'azure' | 'gcloud' | 'custom'
+    bookSpeeds: {},
+    bookOnlyMap: {},
+    provider: 'google',
     apiKey: '',
     azureRegion: 'eastasia',
     apiUrl: '',
@@ -99,8 +119,23 @@
         prefs.provider = 'google';
       }
       prefs.speed = clampSpeed(prefs.speed);
+      if (!prefs.bookSpeeds || typeof prefs.bookSpeeds !== 'object') prefs.bookSpeeds = {};
+      if (!prefs.bookOnlyMap || typeof prefs.bookOnlyMap !== 'object') prefs.bookOnlyMap = {};
     }
   } catch { }
+
+  function isBookOnlySpeed() {
+    const bid = typeof book !== 'undefined' ? book?.id : '';
+    return !!(bid && prefs.bookOnlyMap?.[bid]);
+  }
+
+  function effectiveSpeed() {
+    const bid = typeof book !== 'undefined' ? book?.id : '';
+    if (bid && prefs.bookOnlyMap?.[bid] && prefs.bookSpeeds?.[bid] !== undefined) {
+      return clampSpeed(prefs.bookSpeeds[bid]);
+    }
+    return clampSpeed(prefs.speed);
+  }
 
   function syncPrefsFromCloudIfNewer() {
     if (typeof window.getCloudTtsConfig !== 'function') return;
@@ -132,7 +167,7 @@
     }
   }
 
-  /* ══════════════ IndexedDB 持久化语音片段缓存（省配额 · 0ms 秒切） ══════════════ */
+  /* ══════════════ IndexedDB 持久化语音片段缓存 ══════════════ */
   let ttsDbPromise = null;
   function openTtsCacheDB() {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -212,15 +247,20 @@
     playing: false,
     loading: false,
     popOpen: false,
+    scrubbingProg: false,
+    lastProgHapticBucket: -1,
     mode: 'stream',     // 'cloud-pack' | 'stream' | 'webspeech'
     session: 0,
     ch: 0,
-    units: [],
+    units: [],          // [{ paraEl, paraIdx, text, realDur? }]
     idx: 0,
+    charsPerSec: 4.25,  // 动态自适应语速时长估算系数（字/秒）
+    wsUnitStartedAt: 0,
+    wsProgressTimer: null,
     wsQueuedUpTo: -1,
-    prefetchCache: new Map(), // cacheKey -> Promise<blobUrl>
+    prefetchCache: new Map(),
     inflightControllers: new Set(),
-    blobUrls: [],             // [{ key, url }]
+    blobUrls: [],
     packCues: [],
     packParas: [],
     lastHighlightedEl: null,
@@ -232,7 +272,7 @@
   };
 
   const sleepState = {
-    mode: 'off',          // 'off' | 'chap' | 'countdown'
+    mode: 'off',
     minutes: 0,
     endAt: 0,
     pendingFinishUnit: false,
@@ -305,6 +345,13 @@
     return new Blob([buf], { type: 'audio/wav' });
   }
 
+  function fmtClock(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
   function humanizeTtsError(rawMsg) {
     const s = String(rawMsg || '');
     if (/exceeded your current quota|RESOURCE_EXHAUSTED|rate.?limit|429/i.test(s)) {
@@ -319,7 +366,138 @@
     return s.length > 56 ? (s.slice(0, 54) + '…') : (s || '请检查网络或密钥');
   }
 
-  /* ══════════════ Google Gemini Live 原生音频流客户端 (1,000,000 TPM · 免 3RPM 卡点) ══════════════ */
+  /* ══════════════ 全章时间轴计算与进度条 / ±10s 跳转 ══════════════ */
+  function unitEstDur(u) {
+    if (!u) return 1.5;
+    if (Number.isFinite(u.realDur) && u.realDur > 0.15) return u.realDur;
+    return Math.max(1.1, (u.text?.length || 6) / state.charsPerSec);
+  }
+
+  function computeChapterTimeline() {
+    if (state.mode === 'cloud-pack' && Number.isFinite(audio.duration) && audio.duration > 0) {
+      const totalDur = audio.duration;
+      const curSec = Math.min(totalDur, Math.max(0, audio.currentTime || 0));
+      return { curSec, totalDur, cumStarts: [0] };
+    }
+    const n = state.units.length;
+    const cumStarts = new Array(n + 1);
+    cumStarts[0] = 0;
+    for (let i = 0; i < n; i++) {
+      cumStarts[i + 1] = cumStarts[i] + unitEstDur(state.units[i]);
+    }
+    const totalDur = Math.max(1, cumStarts[n] || 1);
+    const clampedIdx = Math.max(0, Math.min(Math.max(0, n - 1), state.idx));
+    const curUnit = state.units[clampedIdx];
+    const uDur = unitEstDur(curUnit);
+    let inUnit = 0;
+    if (state.mode === 'stream') {
+      if (audio.src && !state.loading && Number.isFinite(audio.currentTime)) {
+        inUnit = Math.min(uDur, Math.max(0, audio.currentTime));
+      }
+    } else if (state.mode === 'webspeech' && state.playing && state.wsUnitStartedAt > 0) {
+      const elapsedWall = (Date.now() - state.wsUnitStartedAt) / 1000;
+      inUnit = Math.min(uDur * 0.95, Math.max(0, elapsedWall * effectiveSpeed()));
+    }
+    const curSec = Math.min(totalDur, cumStarts[clampedIdx] + inUnit);
+    return { curSec, totalDur, cumStarts };
+  }
+
+  function syncProgressUI() {
+    if (!state.active || state.scrubbingProg) return;
+    const { curSec, totalDur } = computeChapterTimeline();
+    const pct = Math.max(0, Math.min(100, (curSec / totalDur) * 100));
+    const pRange = document.getElementById('ttsProgRange');
+    const tCur = document.getElementById('ttsTimeCur');
+    const tTot = document.getElementById('ttsTimeTot');
+    if (pRange) {
+      pRange.value = String(Math.round(pct * 10));
+      pRange.style.setProperty('--prog-pct', pct.toFixed(2) + '%');
+    }
+    if (tCur) tCur.textContent = fmtClock(curSec);
+    if (tTot) tTot.textContent = fmtClock(totalDur);
+  }
+
+  function findUnitAtSecond(cumStarts, targetSec) {
+    const n = state.units.length;
+    if (!n) return { idx: 0, offset: 0 };
+    const clamped = Math.max(0, targetSec);
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (cumStarts[mid] <= clamped) lo = mid;
+      else hi = mid - 1;
+    }
+    return { idx: lo, offset: Math.max(0, clamped - cumStarts[lo]) };
+  }
+
+  async function seekToChapterSecond(targetSec) {
+    if (!state.active) return;
+    const { totalDur, cumStarts } = computeChapterTimeline();
+
+    if (targetSec >= totalDur - 0.15) {
+      if (book && Array.isArray(book.spine) && state.ch + 1 < book.spine.length) {
+        abortInflightFetches();
+        await advanceChapter(++state.session);
+        return;
+      }
+      targetSec = Math.max(0, totalDur - 0.25);
+    }
+    const safeSec = Math.max(0, targetSec);
+
+    if (state.mode === 'cloud-pack') {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        audio.currentTime = Math.min(audio.duration - 0.1, safeSec);
+        if (!state.playing) {
+          state.playing = true;
+          audio.play().catch(() => {});
+        }
+        syncBarUI();
+        syncProgressUI();
+      }
+      return;
+    }
+
+    const { idx: targetIdx, offset: offsetInUnit } = findUnitAtSecond(cumStarts, safeSec);
+    // 同句内且音频已在播放缓冲中：直接改 audio.currentTime，0ms 瞬时快进/快退，零网络消耗！
+    if (
+      state.mode === 'stream' &&
+      targetIdx === state.idx &&
+      !state.loading &&
+      audio.src &&
+      Number.isFinite(audio.duration) &&
+      audio.duration > 0.2 &&
+      offsetInUnit < audio.duration - 0.12
+    ) {
+      audio.currentTime = Math.max(0, offsetInUnit);
+      if (!state.playing) {
+        state.playing = true;
+        audio.play().catch(() => {});
+      }
+      syncBarUI();
+      syncProgressUI();
+      return;
+    }
+
+    abortInflightFetches();
+    const session = ++state.session;
+    state.idx = targetIdx;
+    state.playing = true;
+    if (state.mode === 'stream') {
+      await playCurrentStreamUnit(session, offsetInUnit);
+    } else {
+      startWebSpeechPipeline(session);
+    }
+  }
+
+  function seekBySeconds(deltaSec) {
+    if (!state.active) return;
+    triggerHaptic(15);
+    const { curSec } = computeChapterTimeline();
+    seekToChapterSecond(curSec + deltaSec);
+  }
+
+  /* ══════════════ Google Gemini Live 原生音频流客户端 (1,000,000 TPM) ══════════════ */
   const modelCatalogCache = new Map();
 
   async function discoverGeminiAudioModels(apiKey) {
@@ -658,7 +836,6 @@
 
         try {
           let ws = liveConn.ws;
-          // 每连续合成 10 段自动无感轮换一次会话，保持上下文极度轻巧零堆积
           if (!ws || ws.readyState !== WebSocket.OPEN || liveConn.sig !== wantSig || liveConn.turnsUsed >= 10) {
             ws = await openConfiguredLiveSocket(apiKey, fullModel, targetVoice, signal);
           }
@@ -724,7 +901,6 @@
       const data = await r.json().catch(() => ({}));
       if (r.status === 429 && attempt === 0) {
         const errMsg = String(data?.error?.message || '');
-        // 若是每日总额度耗尽（PerDay），无需傻等直接抛给上层；若是每分钟瞬时限流则静默等几秒自动重试
         if (!/PerDay|daily/i.test(errMsg)) {
           const retryMatch = errMsg.match(/retry in (\d+(?:\.\d+)?)s/i);
           const waitMs = retryMatch ? Math.min(18000, Math.ceil(parseFloat(retryMatch[1]) * 1000) + 400) : 6500;
@@ -759,12 +935,10 @@
 
   async function requestGoogleGeminiAudioBlob(text, rawKeyStr, styleObj, signal) {
     const key = pickNextGoogleKey(rawKeyStr);
-    // 优先走 1,000,000 TPM 的 Gemini Live WebSocket 实时通道（彻底避开 REST TTS 的 3 RPM / 15 RPD 瓶颈）
     try {
       return await synthesizeViaGeminiLive(text, key, styleObj, signal);
     } catch (liveErr) {
       if (liveErr?.name === 'AbortError') throw liveErr;
-      // 若网络代理不支持 wss:// 或 Live 模型不可用，自动无缝回退至 HTTPS REST TTS 通道
       return await synthesizeViaGeminiRestFallback(text, key, styleObj, signal);
     }
   }
@@ -856,7 +1030,6 @@
 
   function currentChunkTargetLen() {
     const cfg = resolveStreamConfig();
-    // Gemini Live WebSocket 无 3 RPM 限制：92 字单句（约 18 秒语音）在长连接上 ~0.7s 即合成完毕，兼顾响应极速与长句情感连贯！
     if (cfg && cfg.kind === 'google-gemini') return 92;
     return 72;
   }
@@ -925,7 +1098,7 @@
     if (Date.now() - state.userScrolledAt < 2800) return;
     const r = el.getBoundingClientRect();
     const vh = window.innerHeight || 800;
-    if (r.top < 76 || r.bottom > vh - 130) {
+    if (r.top < 76 || r.bottom > vh - 150) {
       const targetY = window.scrollY + r.top - Math.round(vh * 0.3);
       window.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
     }
@@ -1010,6 +1183,7 @@
   }
 
   function setSleepTimer(option) {
+    triggerHaptic(15);
     clearSleepTimer();
     if (option === 'off' || !option) {
       syncTimerUI();
@@ -1069,17 +1243,36 @@
     }
   }
 
+  function syncSpeedPillPosition(spd) {
+    const ratio = Math.max(0, Math.min(1, (spd - 0.9) / 0.7));
+    const thumb = document.getElementById('ttsSpeedThumb');
+    if (thumb) {
+      thumb.style.left = `calc(21px + (100% - 42px) * ${ratio.toFixed(5)})`;
+    }
+    const marks = document.getElementById('ttsSpeedMarks');
+    if (marks) {
+      marks.querySelectorAll('[data-ms]').forEach(el => {
+        const ms = Number(el.dataset.ms);
+        const minClear = el.classList.contains('num') ? 0.11 : 0.04;
+        el.classList.toggle('near-knob', Math.abs(spd - ms) <= minClear);
+      });
+    }
+    const spdVal = document.getElementById('ttsSpeedVal');
+    if (spdVal) spdVal.textContent = spd.toFixed(1);
+    const spdRange = document.getElementById('ttsSpeedRange');
+    if (spdRange && Math.abs(Number(spdRange.value) - spd) > 0.01) {
+      spdRange.value = spd.toFixed(1);
+    }
+    const bookChk = document.getElementById('ttsSpeedBookOnly');
+    if (bookChk) bookChk.checked = isBookOnlySpeed();
+  }
+
   function syncPopoverUI() {
     const pop = document.getElementById('ttsPop');
     if (!pop) return;
     pop.hidden = !(state.active && state.popOpen);
-    const spdStr = prefs.speed.toFixed(1) + 'x';
-    const spdVal = document.getElementById('ttsSpeedVal');
-    if (spdVal) spdVal.textContent = spdStr;
-    const spdRange = document.getElementById('ttsSpeedRange');
-    if (spdRange && Math.abs(Number(spdRange.value) - prefs.speed) > 0.01) {
-      spdRange.value = prefs.speed.toFixed(1);
-    }
+    const spd = effectiveSpeed();
+    syncSpeedPillPosition(spd);
     const vSeg = document.getElementById('ttsVoiceSeg');
     if (vSeg) {
       vSeg.querySelectorAll('button[data-vkey]').forEach(b => {
@@ -1097,6 +1290,7 @@
 
   function toggleTtsPop() {
     if (!state.active) return;
+    triggerHaptic(15);
     state.popOpen = !state.popOpen;
     syncPopoverUI();
   }
@@ -1117,8 +1311,10 @@
       navigator.mediaSession.playbackState = state.playing ? 'playing' : 'paused';
       navigator.mediaSession.setActionHandler('play', () => resumeTTS());
       navigator.mediaSession.setActionHandler('pause', () => pauseTTS());
-      navigator.mediaSession.setActionHandler('previoustrack', () => stepTTS(-1));
-      navigator.mediaSession.setActionHandler('nexttrack', () => stepTTS(1));
+      navigator.mediaSession.setActionHandler('seekbackward', () => seekBySeconds(-10));
+      navigator.mediaSession.setActionHandler('seekforward', () => seekBySeconds(10));
+      navigator.mediaSession.setActionHandler('previoustrack', () => seekBySeconds(-10));
+      navigator.mediaSession.setActionHandler('nexttrack', () => seekBySeconds(10));
     } catch { }
   }
 
@@ -1147,10 +1343,12 @@
     const vBtn = document.getElementById('ttsVoiceBtn');
     if (vBtn) vBtn.textContent = currentVoiceStyle().label;
 
+    const spd = effectiveSpeed();
     const sBtn = document.getElementById('ttsSpeedBtn');
-    if (sBtn) sBtn.textContent = prefs.speed.toFixed(1) + 'x';
+    if (sBtn) sBtn.textContent = spd.toFixed(1) + 'x';
 
     syncPopoverUI();
+    syncProgressUI();
   }
 
   function resolveStreamConfig() {
@@ -1201,7 +1399,6 @@
     const sig = ctrl.signal;
 
     const p = (async () => {
-      // 1. 先查 IndexedDB 本地持久化缓存（曾经读过或切回来的男声直接 0ms 零配额秒响）
       const cachedBlob = await idbGetAudioBlob(cacheKey);
       if (cachedBlob && cachedBlob.size > 64) {
         state.inflightControllers.delete(ctrl);
@@ -1209,7 +1406,6 @@
       }
       if (sig.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
 
-      // 2. 在线合成
       let freshBlob;
       if (cfg.kind === 'google-gemini') {
         freshBlob = await requestGoogleGeminiAudioBlob(text, cfg.key, styleObj, sig);
@@ -1333,6 +1529,14 @@
     return picked;
   }
 
+  function ensureWsProgressTicker(on) {
+    clearInterval(state.wsProgressTimer);
+    state.wsProgressTimer = null;
+    if (on) {
+      state.wsProgressTimer = setInterval(syncProgressUI, 250);
+    }
+  }
+
   function fillWebSpeechQueue(session) {
     if (!state.active || session !== state.session || !state.playing) return;
     if (typeof speechSynthesis === 'undefined') {
@@ -1349,6 +1553,7 @@
     const styleObj = currentVoiceStyle();
     const chosenVoice = pickMaleVoiceForStyle(styleObj);
     const targetPitch = isNeuralAppleVoice(chosenVoice) ? (styleObj.neuralPitch || 1.0) : styleObj.pitch;
+    const spd = effectiveSpeed();
     const maxTarget = sleepState.pendingFinishUnit ? state.idx : Math.min(state.units.length - 1, state.idx + 2);
 
     while (state.wsQueuedUpTo < maxTarget) {
@@ -1359,12 +1564,13 @@
       const ut = new SpeechSynthesisUtterance(unit.text);
       try { if (chosenVoice) ut.voice = chosenVoice; } catch { }
       ut.lang = chosenVoice?.lang || 'zh-CN';
-      ut.rate = Math.max(0.68, Math.min(1.85, prefs.speed * styleObj.rateMul));
+      ut.rate = Math.max(0.68, Math.min(1.85, spd * styleObj.rateMul));
       ut.pitch = targetPitch;
 
       ut.onstart = () => {
         if (!state.active || session !== state.session) return;
         state.idx = uIdx;
+        state.wsUnitStartedAt = Date.now();
         state.loading = false;
         state.playing = true;
         highlightParagraph(unit.paraEl);
@@ -1396,12 +1602,14 @@
         if (errType === 'not-allowed' || errType === 'synthesis-unavailable' || errType === 'audio-busy') {
           state.playing = false;
           state.loading = false;
+          ensureWsProgressTicker(false);
           syncBarUI();
           return;
         }
         if (uIdx >= state.units.length - 1) {
           state.playing = false;
           state.loading = false;
+          ensureWsProgressTicker(false);
           syncBarUI();
         }
       };
@@ -1423,8 +1631,10 @@
     }
     highlightParagraph(unit.paraEl);
     state.wsQueuedUpTo = state.idx - 1;
+    state.wsUnitStartedAt = Date.now();
     state.playing = true;
     state.loading = false;
+    ensureWsProgressTicker(true);
     syncBarUI();
     updateMediaSession();
 
@@ -1449,6 +1659,7 @@
     if (!pack || !pack.audioUrl || session !== state.session || !state.active) return false;
 
     state.mode = 'cloud-pack';
+    ensureWsProgressTicker(false);
     state.packCues = pack.cues || [];
     const { paras } = collectChapterUnits(state.ch);
     state.packParas = paras;
@@ -1460,7 +1671,7 @@
     }
 
     audio.src = pack.audioUrl;
-    audio.playbackRate = prefs.speed;
+    audio.playbackRate = effectiveSpeed();
     audio.currentTime = seekTime;
     await audio.play();
     state.loading = false;
@@ -1470,16 +1681,34 @@
     return true;
   }
 
-  audio.addEventListener('timeupdate', () => {
-    if (!state.active || state.mode !== 'cloud-pack' || !state.packCues.length) return;
-    const t = audio.currentTime;
-    let curP = state.packCues[0]?.p ?? 0;
-    for (const c of state.packCues) {
-      if (c.t <= t + 0.12) curP = c.p;
-      else break;
+  audio.addEventListener('loadedmetadata', () => {
+    if (!state.active) return;
+    if (state.mode === 'stream' && Number.isFinite(audio.duration) && audio.duration > 0.15) {
+      const curUnit = state.units[state.idx];
+      if (curUnit) {
+        curUnit.realDur = audio.duration;
+        const cps = (curUnit.text?.length || 0) / audio.duration;
+        if (cps >= 2.2 && cps <= 8.5) {
+          state.charsPerSec = state.charsPerSec * 0.72 + cps * 0.28;
+        }
+      }
     }
-    const found = state.packParas.find(x => x.pIdx === curP) || state.packParas[0];
-    if (found?.el) highlightParagraph(found.el);
+    syncProgressUI();
+  });
+
+  audio.addEventListener('timeupdate', () => {
+    if (!state.active) return;
+    syncProgressUI();
+    if (state.mode === 'cloud-pack' && state.packCues.length) {
+      const t = audio.currentTime;
+      let curP = state.packCues[0]?.p ?? 0;
+      for (const c of state.packCues) {
+        if (c.t <= t + 0.12) curP = c.p;
+        else break;
+      }
+      const found = state.packParas.find(x => x.pIdx === curP) || state.packParas[0];
+      if (found?.el) highlightParagraph(found.el);
+    }
   });
 
   audio.addEventListener('ended', () => {
@@ -1497,12 +1726,13 @@
     }
     if (state.mode === 'stream') {
       state.idx++;
-      playCurrentStreamUnit(session);
+      playCurrentStreamUnit(session, 0);
     }
   });
 
-  async function playCurrentStreamUnit(session) {
+  async function playCurrentStreamUnit(session, startOffsetSec = 0) {
     if (!state.active || session !== state.session) return;
+    ensureWsProgressTicker(false);
     const unit = state.units[state.idx];
     if (!unit) {
       await advanceChapter(session);
@@ -1521,7 +1751,24 @@
       const blobUrl = await fetchChunkBlobUrl(unit.text);
       if (!state.active || session !== state.session) return;
       audio.src = blobUrl;
-      audio.playbackRate = prefs.speed;
+      audio.playbackRate = effectiveSpeed();
+      if (startOffsetSec > 0.15) {
+        await new Promise(resolve => {
+          if (audio.readyState >= 1) return resolve();
+          const done = () => {
+            audio.removeEventListener('loadedmetadata', done);
+            audio.removeEventListener('error', done);
+            resolve();
+          };
+          audio.addEventListener('loadedmetadata', done, { once: true });
+          audio.addEventListener('error', done, { once: true });
+          setTimeout(done, 1200);
+        });
+        if (!state.active || session !== state.session) return;
+        if (Number.isFinite(audio.duration) && audio.duration > 0.25) {
+          audio.currentTime = Math.min(startOffsetSec, Math.max(0, audio.duration - 0.2));
+        }
+      }
       await audio.play();
       state.loading = false;
       state.playing = true;
@@ -1573,7 +1820,7 @@
       const ok = await playCloudPackChapter(session, 0);
       if (!ok) startWebSpeechPipeline(session);
     } else if (state.mode === 'stream') {
-      playCurrentStreamUnit(session);
+      playCurrentStreamUnit(session, 0);
     } else {
       startWebSpeechPipeline(session);
     }
@@ -1628,7 +1875,7 @@
 
     if (streamCfg) {
       state.mode = 'stream';
-      await playCurrentStreamUnit(session);
+      await playCurrentStreamUnit(session, 0);
       return;
     }
 
@@ -1638,8 +1885,10 @@
 
   function pauseTTS() {
     if (!state.active) return;
+    triggerHaptic(15);
     state.session++;
     abortInflightFetches();
+    ensureWsProgressTicker(false);
     state.playing = false;
     state.loading = false;
     if (state.mode === 'webspeech' && typeof speechSynthesis !== 'undefined') {
@@ -1653,6 +1902,7 @@
 
   function resumeTTS() {
     if (!state.active) return startTTSFromElement();
+    triggerHaptic(15);
     const session = ++state.session;
     state.playing = true;
     if (state.mode === 'cloud-pack' && audio.src) {
@@ -1663,12 +1913,12 @@
     }
     if (state.mode === 'stream') {
       if (audio.src && audio.paused && audio.currentTime > 0 && !audio.ended) {
-        audio.playbackRate = prefs.speed;
-        audio.play().catch(() => playCurrentStreamUnit(session));
+        audio.playbackRate = effectiveSpeed();
+        audio.play().catch(() => playCurrentStreamUnit(session, 0));
         syncBarUI();
         updateMediaSession();
       } else {
-        playCurrentStreamUnit(session);
+        playCurrentStreamUnit(session, 0);
       }
       return;
     }
@@ -1679,10 +1929,12 @@
     state.session++;
     clearTimeout(state.voiceSwitchTimer);
     clearSleepTimer();
+    ensureWsProgressTicker(false);
     state.active = false;
     state.playing = false;
     state.loading = false;
     state.popOpen = false;
+    state.scrubbingProg = false;
     state.wsQueuedUpTo = -1;
     try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { }
     if (typeof speechSynthesis !== 'undefined') {
@@ -1693,38 +1945,8 @@
     syncBarUI();
   }
 
-  function stepTTS(delta) {
-    if (!state.active) return;
-    abortInflightFetches();
-    const session = ++state.session;
-    if (state.mode === 'cloud-pack' && state.packCues.length) {
-      const t = audio.currentTime;
-      let curIdx = 0;
-      for (let i = 0; i < state.packCues.length; i++) {
-        if (state.packCues[i].t <= t + 0.2) curIdx = i;
-      }
-      const nextCue = state.packCues[Math.max(0, Math.min(state.packCues.length - 1, curIdx + delta))];
-      if (nextCue) {
-        audio.currentTime = nextCue.t;
-        if (!state.playing) { state.playing = true; audio.play().catch(() => {}); syncBarUI(); }
-      }
-      return;
-    }
-    const next = state.idx + delta;
-    if (next < 0) state.idx = 0;
-    else if (next >= state.units.length) {
-      advanceChapter(session);
-      return;
-    } else {
-      state.idx = next;
-    }
-    microSplitStarterUnit(state.units, state.idx, true);
-    state.playing = true;
-    if (state.mode === 'stream') playCurrentStreamUnit(session);
-    else startWebSpeechPipeline(session);
-  }
-
   function applyVoiceSelection(targetKey, immediate = true) {
+    triggerHaptic(15);
     const nextStyle = VOICE_STYLES.find(x => x.key === targetKey) || VOICE_STYLES[0];
     prefs.voice = nextStyle.key;
     savePrefs(false);
@@ -1746,7 +1968,7 @@
         if (cfg && curUnit && !state.prefetchCache.has(getCacheKeyFor(cfg, prefs.voice, curUnit.text))) {
           microSplitStarterUnit(state.units, state.idx, true);
         }
-        playCurrentStreamUnit(session);
+        playCurrentStreamUnit(session, 0);
       } else if (state.mode === 'webspeech') {
         startWebSpeechPipeline(session);
       }
@@ -1770,10 +1992,24 @@
   }
 
   function applySpeed(val, commit = false) {
-    prefs.speed = clampSpeed(val);
+    const prevSpd = effectiveSpeed();
+    const nextSpd = clampSpeed(val);
+    const bid = typeof book !== 'undefined' ? book?.id : '';
+
+    if (bid && prefs.bookOnlyMap?.[bid]) {
+      prefs.bookSpeeds[bid] = nextSpd;
+    } else {
+      prefs.speed = nextSpd;
+    }
+
+    // 每次跨过一个 0.1 档位立即触发清脆震动反馈！
+    if (Math.abs(nextSpd - prevSpd) >= 0.05) {
+      triggerHaptic(22);
+    }
+
     syncBarUI();
     if (state.mode === 'cloud-pack' || state.mode === 'stream') {
-      audio.playbackRate = prefs.speed;
+      audio.playbackRate = nextSpd;
     }
     if (commit) {
       savePrefs(false);
@@ -1781,6 +2017,28 @@
         startWebSpeechPipeline(++state.session);
       }
     }
+  }
+
+  function toggleBookOnlySpeed(checked) {
+    triggerHaptic(15);
+    const bid = typeof book !== 'undefined' ? book?.id : '';
+    if (!bid) return;
+    if (checked) {
+      prefs.bookOnlyMap[bid] = true;
+      if (prefs.bookSpeeds[bid] === undefined) {
+        prefs.bookSpeeds[bid] = clampSpeed(prefs.speed);
+      }
+    } else {
+      delete prefs.bookOnlyMap[bid];
+    }
+    savePrefs(false);
+    const spd = effectiveSpeed();
+    if (state.mode === 'cloud-pack' || state.mode === 'stream') {
+      audio.playbackRate = spd;
+    } else if (state.playing && state.mode === 'webspeech') {
+      startWebSpeechPipeline(++state.session);
+    }
+    syncBarUI();
   }
 
   function openTtsEngineModal({ fromReadButton = false, targetParaEl = null } = {}) {
@@ -1914,6 +2172,7 @@
     if (topBtn) {
       topBtn.hidden = false;
       topBtn.onclick = () => {
+        triggerHaptic(15);
         if (state.active) stopTTS();
         else {
           if (typeof closePanels === 'function') closePanels();
@@ -1928,17 +2187,71 @@
       if (el) el.onclick = fn;
     };
     bind('ttsPlayPause', () => state.playing ? pauseTTS() : resumeTTS());
-    bind('ttsPrev', () => stepTTS(-1));
-    bind('ttsNext', () => stepTTS(1));
+    bind('ttsRew10', () => seekBySeconds(-10));
+    bind('ttsFwd10', () => seekBySeconds(10));
     bind('ttsSpeedBtn', toggleTtsPop);
     bind('ttsTimerBtn', toggleTtsPop);
-    bind('ttsClose', stopTTS);
+    bind('ttsClose', () => { triggerHaptic(15); stopTTS(); });
     bind('ttsOpenEngineBtn', () => openTtsEngineModal({ fromReadButton: false }));
 
+    const spdPill = document.getElementById('ttsSpeedPill');
     const spdRange = document.getElementById('ttsSpeedRange');
     if (spdRange) {
+      spdRange.addEventListener('pointerdown', () => spdPill?.classList.add('dragging'), { passive: true });
+      const endDrag = () => spdPill?.classList.remove('dragging');
+      spdRange.addEventListener('pointerup', endDrag, { passive: true });
+      spdRange.addEventListener('pointercancel', endDrag, { passive: true });
       spdRange.addEventListener('input', e => applySpeed(e.target.value, false));
-      spdRange.addEventListener('change', e => applySpeed(e.target.value, true));
+      spdRange.addEventListener('change', e => {
+        endDrag();
+        applySpeed(e.target.value, true);
+      });
+    }
+
+    const bookOnlyChk = document.getElementById('ttsSpeedBookOnly');
+    if (bookOnlyChk) {
+      bookOnlyChk.addEventListener('change', e => toggleBookOnlySpeed(e.target.checked));
+    }
+
+    // 章节朗读进度条拖拽与定位（每跨过 10% 区间提供轻柔触感刻度）
+    const progRange = document.getElementById('ttsProgRange');
+    if (progRange) {
+      progRange.addEventListener('pointerdown', () => {
+        state.scrubbingProg = true;
+        state.lastProgHapticBucket = Math.floor(Number(progRange.value) / 100);
+      }, { passive: true });
+      progRange.addEventListener('input', e => {
+        state.scrubbingProg = true;
+        const val = Number(e.target.value) || 0;
+        const pct = val / 10;
+        progRange.style.setProperty('--prog-pct', pct.toFixed(2) + '%');
+        const bucket = Math.floor(val / 100);
+        if (bucket !== state.lastProgHapticBucket) {
+          state.lastProgHapticBucket = bucket;
+          triggerHaptic(32);
+        }
+        const { totalDur, cumStarts } = computeChapterTimeline();
+        const previewSec = (val / 1000) * totalDur;
+        const tCur = document.getElementById('ttsTimeCur');
+        if (tCur) tCur.textContent = fmtClock(previewSec);
+        if (state.mode !== 'cloud-pack' && state.units.length) {
+          const { idx } = findUnitAtSecond(cumStarts, previewSec);
+          if (state.units[idx]?.paraEl) highlightParagraph(state.units[idx].paraEl);
+        }
+      });
+      const commitScrub = e => {
+        if (!state.scrubbingProg) return;
+        state.scrubbingProg = false;
+        const val = Number(e.target.value) || 0;
+        const { totalDur } = computeChapterTimeline();
+        triggerHaptic(18);
+        seekToChapterSecond((val / 1000) * totalDur);
+      };
+      progRange.addEventListener('change', commitScrub);
+      progRange.addEventListener('pointercancel', () => {
+        state.scrubbingProg = false;
+        syncProgressUI();
+      }, { passive: true });
     }
 
     const vSeg = document.getElementById('ttsVoiceSeg');
@@ -1968,7 +2281,6 @@
         clearTimeout(lpTimer);
         lpTimer = setTimeout(() => {
           lpFired = true;
-          try { navigator.vibrate?.(12); } catch { }
           toggleTtsPop();
         }, 480);
       }, { passive: true });
