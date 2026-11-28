@@ -1,9 +1,10 @@
-/* ══════════════ 静读 · 手机端极速超拟人磁性男声听书引擎 (tts.js v4) ══════════════
- * 彻底解决苹果 iOS WebKit 沙盒屏蔽系统下载的 Siri/李牧语音包（仅向网页暴露机械女声「婷婷」）的底层限制：
- * 1. 原生直连国内超拟人语音大模型（默认预置硅基流动 `FunAudioLLM/CosyVoice2-0.5B`，CORS 直连免梯子，首包 ~0.2s），
- *    粘贴一枚 `sk-...` 密钥即可一键开启播音级磁性男声（charles / benjamin / alex），密钥自动随私人云盘备份；
- * 2. 同时内置微软 Azure 东亚节点（香港 `eastasia`，每月 50 万字免费）`zh-CN-YunjianNeural` 有声书演播腔 SSML 直连；
- * 3. 首句微切分（6～22 字极速开口）+ 4 路并发超前预合成 + 原生保调实时变速（preservesPitch，调速 0ms 不重算）。
+/* ══════════════ 静读 · 手机端超拟人磁性男声听书引擎 (tts.js v5) ══════════════
+ * 专为 Google 与 Microsoft 官方语音服务打造（告别国内平台繁琐实名认证，且彻底绕开苹果 WebKit 语音沙盒）：
+ * 1. 默认首推 Google AI Studio · Gemini 超拟人语音（`gemini-2.5-flash-preview-tts`，Charon / Orus / Iapetus）：
+ *    直接使用同步云盘的同一个 Google 账号一键生成 `AIza...` 密钥，零实名、免绑卡、免费层绝不欠费，内置 24kHz PCM->WAV 无损封装与低频长段智能切分；
+ * 2. 内置微软 Microsoft Azure Speech 香港节点（`eastasia`，每月 50 万字免费，国内直连 ~0.18s）`zh-CN-YunjianNeural` 有声书演播男声；
+ * 3. 内置 Google Cloud Text-to-Speech（`cmn-CN-Chirp3-HD-Charon` / `Orus` / `Puck`）极速高并发语音合成；
+ * 4. 密钥保存后自动随私人 Google 云盘 `state.json` 同步备份，换图标/清缓存永不丢失；原生保调实时变速（preservesPitch）。
  */
 'use strict';
 
@@ -14,13 +15,15 @@
     ('ontouchstart' in window) ||
     navigator.maxTouchPoints > 0;
 
-  const PREF_KEY = 'jingdu.tts.prefs.v4';
+  const PREF_KEY = 'jingdu.tts.prefs.v5';
   const VOICE_STYLES = [
     {
       key: 'yunjian',
       label: '磁性男声',
-      cosyVoice: 'FunAudioLLM/CosyVoice2-0.5B:charles', // 官方磁性男声
-      azureVoice: 'zh-CN-YunjianNeural',
+      geminiVoice: 'Charon',                         // Google Gemini 低沉磁性男声
+      gcloudVoice: 'cmn-CN-Chirp3-HD-Charon',        // Google Cloud Chirp3-HD 磁性男声
+      gcloudFallback: 'cmn-CN-Wavenet-B',
+      azureVoice: 'zh-CN-YunjianNeural',             // 微软云健 · 深情有声书男声
       azureStyle: 'narration-relaxed',
       pitch: 0.96,
       neuralPitch: 1.0,
@@ -30,8 +33,10 @@
     {
       key: 'yunyang',
       label: '低沉醇厚',
-      cosyVoice: 'FunAudioLLM/CosyVoice2-0.5B:benjamin', // 官方低沉男声
-      azureVoice: 'zh-CN-YunyangNeural',
+      geminiVoice: 'Orus',                           // Google Gemini 沉稳醇厚男声
+      gcloudVoice: 'cmn-CN-Chirp3-HD-Orus',          // Google Cloud Chirp3-HD 醇厚男声
+      gcloudFallback: 'cmn-CN-Wavenet-C',
+      azureVoice: 'zh-CN-YunyangNeural',             // 微软云扬 · 沉稳儒雅男声
       azureStyle: 'narration-professional',
       pitch: 0.98,
       neuralPitch: 1.0,
@@ -41,8 +46,10 @@
     {
       key: 'brian',
       label: '沉稳温润',
-      cosyVoice: 'FunAudioLLM/CosyVoice2-0.5B:alex',     // 官方沉稳男声
-      azureVoice: 'en-US-BrianMultilingualNeural',
+      geminiVoice: 'Iapetus',                        // Google Gemini 清朗温润男声
+      gcloudVoice: 'cmn-CN-Chirp3-HD-Puck',          // Google Cloud Chirp3-HD 温润男声
+      gcloudFallback: 'cmn-CN-Wavenet-B',
+      azureVoice: 'en-US-BrianMultilingualNeural',   // 微软 Brian · 中英双语低男中音
       azureStyle: '',
       pitch: 1.0,
       neuralPitch: 1.0,
@@ -55,21 +62,27 @@
   let prefs = {
     voice: 'yunjian',
     speed: 1.0,
-    provider: 'siliconflow', // 'siliconflow' | 'azure' | 'custom'
+    provider: 'google', // 'google' | 'azure' | 'gcloud' | 'custom'
     apiKey: '',
     azureRegion: 'eastasia',
-    apiUrl: 'https://api.siliconflow.cn/v1/audio/speech',
-    apiModel: 'FunAudioLLM/CosyVoice2-0.5B',
+    apiUrl: '',
+    apiModel: '',
     apiCustomVoice: '',
     _mt: 0
   };
   try {
     const saved = JSON.parse(
       localStorage.getItem(PREF_KEY) ||
+      localStorage.getItem('jingdu.tts.prefs.v4') ||
       localStorage.getItem('jingdu.tts.prefs.v3') ||
       'null'
     );
-    if (saved && typeof saved === 'object') prefs = { ...prefs, ...saved };
+    if (saved && typeof saved === 'object') {
+      prefs = { ...prefs, ...saved };
+      if (!['google', 'azure', 'gcloud', 'custom'].includes(prefs.provider)) {
+        prefs.provider = 'google';
+      }
+    }
   } catch { }
 
   function syncPrefsFromCloudIfNewer() {
@@ -77,6 +90,9 @@
     const remote = window.getCloudTtsConfig();
     if (remote && typeof remote === 'object' && remote.apiKey && (remote._mt || 0) > (prefs._mt || 0)) {
       prefs = { ...prefs, ...remote };
+      if (!['google', 'azure', 'gcloud', 'custom'].includes(prefs.provider)) {
+        prefs.provider = 'google';
+      }
       try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { }
     }
   }
@@ -115,6 +131,7 @@
     userScrolledAt: 0,
     cachedVoices: [],
     resolvedVoiceCache: new Map(),
+    geminiModelName: 'gemini-2.5-flash-preview-tts',
   };
 
   const audio = new Audio();
@@ -130,6 +147,42 @@
     return String(s || '').replace(/[&<>'"]/g, c => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&apos;', '"': '&quot;'
     }[c]));
+  }
+
+  function base64ToUint8Array(b64) {
+    const clean = String(b64 || '').replace(/\s+/g, '');
+    const bin = atob(clean);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  function pcm16ToWavBlob(pcmBytes, sampleRate = 24000, numChannels = 1) {
+    const bitsPerSample = 16;
+    const blockAlign = numChannels * (bitsPerSample >> 3);
+    const byteRate = sampleRate * blockAlign;
+    const dataLen = pcmBytes.byteLength;
+    const buf = new ArrayBuffer(44 + dataLen);
+    const view = new DataView(buf);
+    const writeStr = (off, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataLen, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);             // Subchunk1Size (PCM)
+    view.setUint16(20, 1, true);              // AudioFormat = 1 (PCM)
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, byteRate, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataLen, true);
+    new Uint8Array(buf, 44).set(pcmBytes);
+    return new Blob([buf], { type: 'audio/wav' });
   }
 
   function refreshSystemVoices() {
@@ -153,7 +206,7 @@
       .trim();
   }
 
-  function splitParagraphSentences(text, maxLen = 68) {
+  function splitParagraphSentences(text, maxLen = 72) {
     if (text.length <= maxLen) return [text];
     const parts = text.split(/(?<=[。！？；!?;…])\s*/).filter(Boolean);
     const out = [];
@@ -182,10 +235,23 @@
     return out.length ? out : [text.slice(0, maxLen)];
   }
 
+  function currentChunkTargetLen() {
+    const cfg = resolveStreamConfig();
+    // Google Gemini 免费层限速约 10 次/分钟：按 240 字自然大段合成（每段约可听 45～55 秒，1 分钟仅请求 1 次），既绝不触碰免费限流，上下文语调情感也更饱满！
+    if (cfg && cfg.kind === 'google-gemini') return 240;
+    return 72;
+  }
+
   function microSplitStarterUnit(units, startIdx) {
     const u = units[startIdx];
-    if (!u || u.text.length <= 22) return;
-    const m = u.text.match(/^(.{5,22}?[，、。！？；：,.;!?…])\s*(.+)$/);
+    const cfg = resolveStreamConfig();
+    const isGemini = cfg && cfg.kind === 'google-gemini';
+    const maxFirst = isGemini ? 46 : 22;
+    if (!u || u.text.length <= maxFirst) return;
+    const re = isGemini
+      ? /^(.{10,46}?[。！？；，,.;!?…])\s*(.+)$/
+      : /^(.{5,22}?[，、。！？；：,.;!?…])\s*(.+)$/;
+    const m = u.text.match(re);
     if (m && m[2].trim()) {
       units.splice(startIdx, 1,
         { paraEl: u.paraEl, paraIdx: u.paraIdx, text: m[1].trim() },
@@ -201,13 +267,14 @@
       const parentBlock = el.parentElement?.closest('p, blockquote, li');
       return !parentBlock;
     });
+    const maxLen = currentChunkTargetLen();
     const units = [];
     const paras = [];
     blocks.forEach((el, pIdx) => {
       const cleaned = cleanTextForSpeech(el.textContent || '');
       if (!cleaned || !/[\u4e00-\u9fa5A-Za-z0-9]/.test(cleaned)) return;
       paras.push({ el, pIdx, text: cleaned });
-      const chunks = splitParagraphSentences(cleaned, 68);
+      const chunks = splitParagraphSentences(cleaned, maxLen);
       for (const ck of chunks) {
         units.push({ paraEl: el, paraIdx: pIdx, text: ck });
       }
@@ -249,6 +316,15 @@
 
   function currentVoiceStyle() {
     return VOICE_STYLES.find(x => x.key === prefs.voice) || VOICE_STYLES[0];
+  }
+
+  function registerBlobUrl(blob) {
+    const url = URL.createObjectURL(blob);
+    state.blobUrls.push(url);
+    if (state.blobUrls.length > 24) {
+      try { URL.revokeObjectURL(state.blobUrls.shift()); } catch { }
+    }
+    return url;
   }
 
   function updateMediaSession() {
@@ -299,20 +375,18 @@
   function resolveStreamConfig() {
     syncPrefsFromCloudIfNewer();
     const key = (prefs.apiKey || '').trim();
+    if (prefs.provider === 'google' && key) {
+      return { kind: 'google-gemini', key };
+    }
+    if (prefs.provider === 'gcloud' && key) {
+      return { kind: 'google-cloud', key };
+    }
     if (prefs.provider === 'azure' && key) {
-      const reg = (prefs.azureRegion || 'eastasia').trim();
+      const reg = (prefs.azureRegion || 'eastasia').trim() || 'eastasia';
       return {
         kind: 'azure',
         url: `https://${reg}.tts.speech.microsoft.com/cognitiveservices/v1`,
         key
-      };
-    }
-    if (prefs.provider === 'siliconflow' && key) {
-      return {
-        kind: 'openai',
-        url: 'https://api.siliconflow.cn/v1/audio/speech',
-        key,
-        model: 'FunAudioLLM/CosyVoice2-0.5B'
       };
     }
     if (prefs.provider === 'custom' && prefs.apiUrl && /^https?:\/\//i.test(prefs.apiUrl.trim())) {
@@ -320,7 +394,7 @@
         kind: /\/audio\/speech/i.test(prefs.apiUrl) ? 'openai' : 'custom-json',
         url: prefs.apiUrl.trim(),
         key,
-        model: prefs.apiModel || 'FunAudioLLM/CosyVoice2-0.5B'
+        model: prefs.apiModel || 'tts-1'
       };
     }
     if (!(typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE)) {
@@ -329,21 +403,100 @@
     return null;
   }
 
+  async function requestGoogleGeminiAudioBlob(text, key, voiceName) {
+    const callModel = async modelId => {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`;
+      return fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text }] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName }
+              }
+            }
+          }
+        })
+      });
+    };
+
+    let r = await callModel(state.geminiModelName);
+    if (r.status === 404 && state.geminiModelName !== 'gemini-2.5-flash-tts') {
+      state.geminiModelName = 'gemini-2.5-flash-tts';
+      r = await callModel(state.geminiModelName);
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = data?.error?.message || ('Google Gemini HTTP ' + r.status);
+      throw new Error(msg);
+    }
+    const part = data?.candidates?.[0]?.content?.parts?.find(p => p?.inlineData?.data);
+    if (!part?.inlineData?.data) {
+      throw new Error('Google Gemini 未返回音频数据');
+    }
+    const mime = String(part.inlineData.mimeType || 'audio/L16;codec=pcm;rate=24000');
+    const rawBytes = base64ToUint8Array(part.inlineData.data);
+    if (/L16|pcm/i.test(mime)) {
+      const rateMatch = mime.match(/rate=(\d+)/i);
+      const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+      return pcm16ToWavBlob(rawBytes, sampleRate || 24000, 1);
+    }
+    return new Blob([rawBytes], { type: mime || 'audio/mpeg' });
+  }
+
+  async function requestGoogleCloudAudioBlob(text, key, styleObj) {
+    const callVoice = async vName => fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': key
+      },
+      body: JSON.stringify({
+        input: { text },
+        voice: { languageCode: 'cmn-CN', name: vName },
+        audioConfig: { audioEncoding: 'MP3' }
+      })
+    });
+
+    const primaryVoice = prefs.apiCustomVoice || styleObj.gcloudVoice;
+    let r = await callVoice(primaryVoice);
+    if (!r.ok && r.status === 400 && !prefs.apiCustomVoice && styleObj.gcloudFallback) {
+      r = await callVoice(styleObj.gcloudFallback);
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new Error(data?.error?.message || ('Google Cloud TTS HTTP ' + r.status));
+    }
+    if (!data?.audioContent) throw new Error('Google Cloud 未返回音频');
+    return new Blob([base64ToUint8Array(data.audioContent)], { type: 'audio/mpeg' });
+  }
+
   function fetchChunkBlobUrl(text) {
     const cfg = resolveStreamConfig();
     if (!cfg) return Promise.reject(new Error('no-stream-endpoint'));
     const styleObj = currentVoiceStyle();
-    const cacheKey = `${cfg.kind}|${cfg.url}|${prefs.voice}|${prefs.apiCustomVoice}|${text}`;
+    const cacheKey = `${cfg.kind}|${cfg.url || ''}|${prefs.voice}|${prefs.apiCustomVoice}|${text}`;
     if (state.prefetchCache.has(cacheKey)) return state.prefetchCache.get(cacheKey);
 
-    let reqInit;
-    if (cfg.kind === 'azure') {
+    let blobPromise;
+    if (cfg.kind === 'google-gemini') {
+      const vName = prefs.apiCustomVoice || styleObj.geminiVoice;
+      blobPromise = requestGoogleGeminiAudioBlob(text, cfg.key, vName);
+    } else if (cfg.kind === 'google-cloud') {
+      blobPromise = requestGoogleCloudAudioBlob(text, cfg.key, styleObj);
+    } else if (cfg.kind === 'azure') {
       const vName = prefs.apiCustomVoice || styleObj.azureVoice;
       const inner = styleObj.azureStyle
         ? `<mstts:express-as style="${styleObj.azureStyle}" styledegree="1.15"><prosody rate="-3%" pitch="-2%">${escXml(text)}</prosody></mstts:express-as>`
         : `<prosody rate="-2%" pitch="-2%">${escXml(text)}</prosody>`;
       const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="zh-CN"><voice name="${vName}">${inner}</voice></speak>`;
-      reqInit = {
+      blobPromise = fetch(cfg.url, {
         method: 'POST',
         headers: {
           'Ocp-Apim-Subscription-Key': cfg.key,
@@ -351,50 +504,41 @@
           'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3'
         },
         body: ssml
-      };
+      }).then(async r => {
+        if (!r.ok) throw new Error('Microsoft Azure HTTP ' + r.status);
+        return r.blob();
+      });
     } else if (cfg.kind === 'openai') {
       const headers = { 'Content-Type': 'application/json' };
       if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
-      const modelName = cfg.model || 'FunAudioLLM/CosyVoice2-0.5B';
-      const voiceId = prefs.apiCustomVoice || (modelName.includes('CosyVoice2') ? styleObj.cosyVoice : styleObj.azureVoice);
-      reqInit = {
+      blobPromise = fetch(cfg.url, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          model: modelName,
+          model: cfg.model || 'tts-1',
           input: text,
-          voice: voiceId,
+          voice: prefs.apiCustomVoice || styleObj.azureVoice,
           response_format: 'mp3',
           speed: 1.0
         })
-      };
+      }).then(async r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.blob();
+      });
     } else {
       const headers = { 'Content-Type': 'application/json' };
       if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
-      reqInit = {
+      blobPromise = fetch(cfg.url, {
         method: 'POST',
         headers,
         body: JSON.stringify({ text, voice: prefs.voice, speed: 1.0 })
-      };
+      }).then(async r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.blob();
+      });
     }
 
-    const p = fetch(cfg.url, reqInit).then(async r => {
-      if (!r.ok) {
-        let msg = 'HTTP ' + r.status;
-        try {
-          const errJson = await r.json();
-          msg = errJson?.message || errJson?.error?.message || msg;
-        } catch { }
-        throw new Error(msg);
-      }
-      const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      state.blobUrls.push(url);
-      if (state.blobUrls.length > 28) {
-        try { URL.revokeObjectURL(state.blobUrls.shift()); } catch { }
-      }
-      return url;
-    }).catch(err => {
+    const p = blobPromise.then(blob => registerBlobUrl(blob)).catch(err => {
       state.prefetchCache.delete(cacheKey);
       throw err;
     });
@@ -404,7 +548,9 @@
 
   function prefetchAhead() {
     if (state.mode !== 'stream') return;
-    for (let k = 1; k <= 4; k++) {
+    const cfg = resolveStreamConfig();
+    const aheadCount = (cfg && cfg.kind === 'google-gemini') ? 1 : 3;
+    for (let k = 1; k <= aheadCount; k++) {
       const nextUnit = state.units[state.idx + k];
       if (nextUnit) fetchChunkBlobUrl(nextUnit.text).catch(() => {});
     }
@@ -638,7 +784,7 @@
       prefetchAhead();
     } catch (err) {
       if (!state.active || session !== state.session) return;
-      toast('语音接口异常：' + (err.message || '连接失败'), 3800);
+      toast('语音服务连接提示：' + (err.message || '请检查网络或密钥'), 4200);
       state.playing = false;
       state.loading = false;
       syncBarUI();
@@ -686,7 +832,6 @@
     const hasCloudPack = isStandalone && typeof window.hasCloudBookAudio === 'function' && window.hasCloudBookAudio(book.id);
     const streamCfg = resolveStreamConfig();
 
-    // 若在 iOS 独立端尚未配置云端大模型密钥，且苹果 WebKit 沙盒屏蔽了李牧（仅剩机械婷婷），直接弹出极简一步激活面板！
     if (isStandalone && !hasCloudPack && !streamCfg && !forceBasicFallback && !hasWebKitExposedMaleNeuralVoice()) {
       openTtsEngineModal({ fromReadButton: true, targetParaEl });
       return;
@@ -849,29 +994,25 @@
   function openTtsEngineModal({ fromReadButton = false, targetParaEl = null } = {}) {
     if (typeof modal !== 'function') return;
     syncPrefsFromCloudIfNewer();
-    const curProvider = prefs.provider || 'siliconflow';
+    const curProvider = ['google', 'azure', 'gcloud', 'custom'].includes(prefs.provider) ? prefs.provider : 'google';
 
-    modal('开启超拟人磁性男声', `
+    modal('开启 Google / 微软磁性男声', `
       <div style="font-size:.9em;line-height:1.68">
-        <p class="muted" style="margin-top:0">
-          苹果 iOS 隐私沙盒禁止任何网页读取你下载的 Siri/李牧语音包（对网页仅开放旧版机械女声）。<br/>
-          <b>若想直接用刚下载的「李牧」</b>：在系统「设置 → 辅助功能 → 朗读内容」打开<b>朗读屏幕</b>，回书页<b>双指从屏幕顶部向下轻扫</b>即可系统级调用李牧！
-        </p>
-        <hr class="cloud-hr"/>
-        <p style="margin:.4em 0 .55em;font-weight:600">
-          在静读内一键开启播音级磁性男声（0.2 秒国内直连 · 免梯子）
+        <p style="margin:0 0 .65em">
+          一次绑定 Google 或微软官方语音服务，此后每次只需点右上角 <b>🎧</b> 即可直接畅听富有感情的超拟人磁性男声（密钥自动加密备份至你的私人 Google 云盘）。
         </p>
         <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em">
-          <label>语音服务</label>
+          <label>语音引擎</label>
           <select id="ttsCfgProv" class="inp">
-            <option value="siliconflow" ${curProvider === 'siliconflow' ? 'selected' : ''}>硅基流动 · CosyVoice2 磁性男声（推荐）</option>
-            <option value="azure" ${curProvider === 'azure' ? 'selected' : ''}>微软 Azure 语音 · 云健深情男声（香港节点）</option>
-            <option value="custom" ${curProvider === 'custom' ? 'selected' : ''}>自定义接口（Worker / OpenAI 兼容）</option>
+            <option value="google" ${curProvider === 'google' ? 'selected' : ''}>Google Gemini 超拟人男声（推荐 · 免实名免绑卡免费）</option>
+            <option value="azure" ${curProvider === 'azure' ? 'selected' : ''}>Microsoft 微软 Azure · 云健磁性男声（香港极速）</option>
+            <option value="gcloud" ${curProvider === 'gcloud' ? 'selected' : ''}>Google Cloud · Chirp3-HD 高清男声</option>
+            <option value="custom" ${curProvider === 'custom' ? 'selected' : ''}>自定义兼容接口</option>
           </select>
         </div>
         <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em">
           <label id="ttsKeyLbl">API 密钥</label>
-          <input id="ttsCfgKey" class="inp" type="password" placeholder="粘贴 sk- 开头的硅基流动密钥…" value="${(prefs.apiKey || '').replace(/"/g, '&quot;')}"/>
+          <input id="ttsCfgKey" class="inp" type="password" placeholder="粘贴 AIza 开头的 Google API Key…" value="${(prefs.apiKey || '').replace(/"/g, '&quot;')}"/>
         </div>
         <div id="ttsAzureRow" class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em" ${curProvider === 'azure' ? '' : 'hidden'}>
           <label>区域代码</label>
@@ -884,12 +1025,10 @@
           </div>
           <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
             <label>模型名</label>
-            <input id="ttsCfgModel" class="inp" placeholder="FunAudioLLM/CosyVoice2-0.5B" value="${(prefs.apiModel || 'FunAudioLLM/CosyVoice2-0.5B').replace(/"/g, '&quot;')}"/>
+            <input id="ttsCfgModel" class="inp" placeholder="tts-1" value="${(prefs.apiModel || '').replace(/"/g, '&quot;')}"/>
           </div>
         </div>
-        <p class="muted" id="ttsProvHint" style="font-size:.82em;margin:.3em 0 .85em">
-          手机浏览器打开 <code>cloud.siliconflow.cn</code> 微信/短信注册即送免费额度，新建 API 密钥复制粘贴到上方即可（密钥会自动加密备份至你的私人 Google 云盘，换图标不丢失）。
-        </p>
+        <p class="muted" id="ttsProvHint" style="font-size:.82em;margin:.3em 0 .85em"></p>
         <div style="display:flex;justify-content:flex-end;gap:.5em;flex-wrap:wrap">
           ${fromReadButton ? `<button type="button" class="btn tiny ghost" id="ttsUseBasicOnce">暂用系统基础音</button>` : `<button type="button" class="btn tiny ghost" id="ttsCfgClear">清除密钥</button>`}
           <button type="button" class="btn tiny" id="ttsCfgSave">${fromReadButton ? '保存并立即朗读' : '保存生效'}</button>
@@ -904,15 +1043,18 @@
       document.getElementById('ttsCustomRows').hidden = p !== 'custom';
       const keyInp = document.getElementById('ttsCfgKey');
       const hint = document.getElementById('ttsProvHint');
-      if (p === 'azure') {
+      if (p === 'google') {
+        keyInp.placeholder = '粘贴 AIza 开头的 Google AI Studio 密钥…';
+        hint.innerHTML = '用你现有的 Google 账号打开 <code>aistudio.google.com/apikey</code>（<b>零实名认证、无需绑信用卡、100% 免费不欠费</b>），点 <b>Create API key</b> 复制粘贴即可（使用时保持与同步 Google 云盘相同的网络环境）。';
+      } else if (p === 'azure') {
         keyInp.placeholder = '粘贴微软 Azure Speech 资源密钥…';
-        hint.textContent = '微软 Azure Speech 免费层每月赠送 50 万字神经网络额度，区域选 eastasia（香港）国内延迟仅 ~180ms。';
-      } else if (p === 'siliconflow') {
-        keyInp.placeholder = '粘贴 sk- 开头的硅基流动密钥…';
-        hint.innerHTML = '打开 <code>cloud.siliconflow.cn</code> 注册即送免费额度，复制一枚 <code>sk-...</code> 密钥粘贴即可（自动随你的私人云盘备份）。';
+        hint.textContent = '微软 Azure 语音服务免费层（F0）每月赠送 50 万字神经网络额度，区域填 eastasia（香港）国内延迟仅约 0.2 秒。';
+      } else if (p === 'gcloud') {
+        keyInp.placeholder = '粘贴已启用 Cloud Text-to-Speech 的 AIza 密钥…';
+        hint.innerHTML = '适合已在 Google Cloud Console 启用 <code>Cloud Text-to-Speech API</code> 的账号，内置 Chirp3-HD 与 WaveNet 男声。';
       } else {
-        keyInp.placeholder = 'API 密钥（免密 Worker 可留空）';
-        hint.textContent = '支持任意兼容 OpenAI /v1/audio/speech 的语音接口或自建 Cloudflare Edge-TTS Worker。';
+        keyInp.placeholder = 'API 密钥（免密接口可留空）';
+        hint.textContent = '支持任意兼容 OpenAI /v1/audio/speech 的语音接口或自建边缘转发服务。';
       }
     };
     provSel.onchange = syncRows;
@@ -939,7 +1081,7 @@
       prefs.azureRegion = (document.getElementById('ttsCfgReg')?.value || 'eastasia').trim() || 'eastasia';
       if (prefs.provider === 'custom') {
         prefs.apiUrl = (document.getElementById('ttsCfgUrl')?.value || '').trim();
-        prefs.apiModel = (document.getElementById('ttsCfgModel')?.value || 'FunAudioLLM/CosyVoice2-0.5B').trim();
+        prefs.apiModel = (document.getElementById('ttsCfgModel')?.value || '').trim();
       }
       if (prefs.provider !== 'custom' && !prefs.apiKey) {
         toast('请先粘贴 API 密钥');
