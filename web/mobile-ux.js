@@ -20,6 +20,7 @@
 
   const TAP_PREF_KEY = 'jingdu.mobile.tapPage.v2';
   const DAY_THEME_KEY = 'jingdu.mobile.dayTheme';
+  const ACTIVE_BOOK_KEY = 'jingdu.mobile.activeBook';
   const MOBILE_PAD_DEF_KEY = 'jingdu.mobile.pad.default';
   const MOBILE_PAD_BOOK_PREFIX = 'jingdu.mobile.pad.book.';
   const MOBILE_GLOBAL_MIGRATED_KEY = 'jingdu.mobile.globalTypeMigrated.v1';
@@ -420,6 +421,7 @@
 
       // iOS 屏幕最左边缘向右轻滑返回书架
       if (start.x <= 20 && dx >= 78 && Math.abs(dy) < 40 && dt < 500 && !anyPanelOpen()) {
+        try { localStorage.removeItem(ACTIVE_BOOK_KEY); } catch { }
         toLibrary();
         return;
       }
@@ -539,6 +541,220 @@
     document.addEventListener('touchcancel', () => { pullStartY = null; hint.hidden = true; }, { passive: true });
   }
 
+  /* ── 7. 沉浸阅读天头章名 + 地脚「本章剩余分钟数」+ 冷启动自动续读 + 长按书封快捷菜单 ── */
+  function updateMobileImmersiveHud() {
+    if (!isNarrow() || H.dataset.view !== 'reader' || !book) return;
+    const a = typeof currentAnchor === 'function' ? currentAnchor() : null;
+    if (!a) return;
+    const sp = book.spine?.[a.ch];
+    let chTitle = sp?.title || '';
+    if (!chTitle || /^第\s*\d+\s*[节章]$/.test(chTitle)) {
+      const domH = (typeof artOf === 'function' ? artOf(a.ch) : null)?.querySelector('h1, h2, h3')?.textContent?.trim();
+      if (domH) chTitle = domH.slice(0, 36);
+    }
+    if (!chTitle) chTitle = book.title || '';
+    const headEl = document.getElementById('mobileReadHead');
+    if (headEl) headEl.textContent = chTitle;
+
+    const stLeft = document.getElementById('stChapter');
+    const stRight = document.getElementById('stPct');
+    const pct = typeof pctOf === 'function' ? pctOf(a.ch, a.off) : 0;
+    const cp = typeof chapPct === 'function' ? chapPct(a.ch, a.off) : null;
+
+    if (stLeft) {
+      if (sp && sp.chars > 80) {
+        const remChars = Math.max(0, sp.chars - (a.off || 0));
+        if (remChars < 180) stLeft.textContent = '本章即将读完';
+        else stLeft.textContent = `本章约剩 ${Math.max(1, Math.ceil(remChars / 460))} 分钟`;
+      } else {
+        stLeft.textContent = '';
+      }
+    }
+    if (stRight) {
+      stRight.textContent = cp !== null ? `本节 ${cp}% · 全书 ${pct}%` : `全书 ${pct}%`;
+    }
+  }
+
+  function initMobilePolishAndLongPress() {
+    // 手机端文案精简，确保划线工具条五颗按钮单排平铺、无桌面快捷键噪音
+    const syncMobileLabels = () => {
+      if (!isNarrow()) return;
+      const np = document.getElementById('npText');
+      if (np) np.placeholder = '写下此刻的想法…';
+      const lbHint = document.getElementById('lbHint');
+      if (lbHint) lbHint.textContent = '双指缩放 · 双击还原';
+      const compactMap = { note: '批注', copy: '复制', quote: '引文', share: '制卡', find: '搜书' };
+      for (const [act, label] of Object.entries(compactMap)) {
+        const btn = document.querySelector(`#selTool button[data-act="${act}"]`);
+        if (btn) btn.textContent = label;
+      }
+    };
+    syncMobileLabels();
+    window.addEventListener('resize', syncMobileLabels);
+
+    // 滚动与进书时刷新沉浸天头与本章剩余分钟数
+    let hudRaf = 0;
+    window.addEventListener('scroll', () => {
+      if (H.dataset.view !== 'reader' || !isNarrow() || hudRaf) return;
+      hudRaf = requestAnimationFrame(() => {
+        hudRaf = 0;
+        updateMobileImmersiveHud();
+      });
+    }, { passive: true });
+
+    // 记录上次正在读的书（用户主动回书架时清除；被 iOS 杀后台重开时自动回到上次读的那一页）
+    const backBtn = document.getElementById('btnBack');
+    if (backBtn) {
+      backBtn.addEventListener('click', () => {
+        try { localStorage.removeItem(ACTIVE_BOOK_KEY); } catch { }
+      }, true);
+    }
+
+    new MutationObserver(() => {
+      if (H.dataset.view === 'reader' && book?.id) {
+        try { localStorage.setItem(ACTIVE_BOOK_KEY, book.id); } catch { }
+        setTimeout(updateMobileImmersiveHud, 80);
+        setTimeout(updateMobileImmersiveHud, 450);
+      }
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-view'] });
+
+    // 冷启动自动续读：仅在手机端无 hash 打开首页、且该书已缓存在本机时无缝直达
+    if ((isNarrow() || (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE)) && !location.hash) {
+      let resumeBid = '';
+      try { resumeBid = localStorage.getItem(ACTIVE_BOOK_KEY) || ''; } catch { }
+      if (resumeBid) {
+        let tries = 0;
+        const tryResume = setInterval(() => {
+          tries++;
+          if (tries > 25 || H.dataset.view === 'reader' || location.hash) {
+            clearInterval(tryResume);
+            return;
+          }
+          if (Array.isArray(libraryCache) && libraryCache.length > 0) {
+            clearInterval(tryResume);
+            const exists = libraryCache.find(x => x.id === resumeBid);
+            const cachedOk = typeof window.isMobileBookCached === 'function' ? window.isMobileBookCached(resumeBid) : true;
+            if (exists && cachedOk && typeof openBook === 'function') {
+              openBook(resumeBid);
+            }
+          }
+        }, 120);
+      }
+    }
+
+    // 书架长按封面呼出完整书名、作者、进度与一键置顶/离线缓存菜单
+    const grid = document.getElementById('grid');
+    if (!grid) return;
+    let lpTimer = null;
+    let lpStart = null;
+    let suppressNextClick = false;
+
+    grid.addEventListener('contextmenu', e => {
+      if (isNarrow() && e.target.closest('.card')) e.preventDefault();
+    });
+
+    window.addEventListener('click', e => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    }, true);
+
+    grid.addEventListener('touchstart', e => {
+      if (!isNarrow() || picking || e.touches.length !== 1) return;
+      const card = e.target.closest('.card');
+      if (!card) return;
+      const t = e.touches[0];
+      lpStart = { x: t.clientX, y: t.clientY, bid: card.dataset.id };
+      clearTimeout(lpTimer);
+      lpTimer = setTimeout(() => {
+        const b = (libraryCache || []).find(x => x.id === lpStart?.bid);
+        lpStart = null;
+        if (!b || H.dataset.view !== 'library' || picking) return;
+        suppressNextClick = true;
+        try { navigator.vibrate?.(12); } catch { }
+        openMobileBookSheet(b);
+      }, 460);
+    }, { passive: true });
+
+    const cancelLp = e => {
+      if (!lpStart) return;
+      if (e.type === 'touchmove' && e.touches?.length === 1) {
+        const dx = e.touches[0].clientX - lpStart.x;
+        const dy = e.touches[0].clientY - lpStart.y;
+        if (Math.hypot(dx, dy) < 10) return;
+      }
+      clearTimeout(lpTimer);
+      lpStart = null;
+    };
+    grid.addEventListener('touchmove', cancelLp, { passive: true });
+    grid.addEventListener('touchend', cancelLp, { passive: true });
+    grid.addEventListener('touchcancel', cancelLp, { passive: true });
+  }
+
+  function openMobileBookSheet(b) {
+    const cleanTitle = String(b.title || '').replace(/^《(.+)》$/, '$1').trim() || b.title;
+    const apiBookPrefix = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) ? './api/book/' : '/api/book/';
+    const covHtml = b.cover
+      ? `<img src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt=""/>`
+      : esc(cleanTitle).slice(0, 14);
+    const words = b.chars > 9999 ? Math.round(b.chars / 10000) + ' 万字' : (b.chars || 0) + ' 字';
+    const progTxt = b.progress > 0 ? `已读 ${b.progress}%` : '尚未开读';
+    const isStandalone = typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE;
+    const isCached = typeof window.isMobileBookCached === 'function' ? window.isMobileBookCached(b.id) : !!b.cached;
+
+    modal('书籍详情与操作', `
+      <div class="book-sheet-meta">
+        <div class="book-sheet-cov">${covHtml}</div>
+        <div class="book-sheet-info">
+          <div class="book-sheet-title">${esc(cleanTitle)}</div>
+          ${b.author ? `<div class="book-sheet-author">${esc(b.author)}</div>` : ''}
+          <div class="book-sheet-stats">
+            <span>${words}</span>
+            <span>${progTxt}</span>
+            ${b.notes ? `<span>${b.notes} 条笔记</span>` : ''}
+            ${isStandalone && isCached ? `<span>已缓存本机</span>` : ''}
+          </div>
+        </div>
+      </div>
+      <div class="book-sheet-actions">
+        <button type="button" class="btn" id="bsReadNow">${b.progress > 0 ? '继续阅读' : '开始阅读'}</button>
+        <button type="button" class="btn ghost" id="bsTogglePin">${b.pinned ? '取消书架置顶' : '置顶到书架最前'}</button>
+        ${isStandalone && !isCached ? `<button type="button" class="btn ghost" id="bsDownloadOffline">离线缓存整本书到手机</button>` : ''}
+      </div>
+    `);
+    if (typeof window.hydrateAllBookImages === 'function') window.hydrateAllBookImages();
+
+    const readBtn = document.getElementById('bsReadNow');
+    if (readBtn) readBtn.onclick = () => {
+      closeModal();
+      openBook(b.id);
+    };
+
+    const pinBtn = document.getElementById('bsTogglePin');
+    if (pinBtn) pinBtn.onclick = async () => {
+      const want = !b.pinned;
+      closeModal();
+      try {
+        await api('/api/books/pin', { method: 'POST', body: JSON.stringify({ ids: [b.id], pinned: want }) });
+        await loadLibrary();
+        toast(want ? '已置顶到书架最前' : '已取消置顶');
+      } catch (err) { toast(err.message); }
+    };
+
+    const dlBtn = document.getElementById('bsDownloadOffline');
+    if (dlBtn) dlBtn.onclick = async () => {
+      closeModal();
+      try {
+        if (typeof window.ensureMobileBookCached === 'function') {
+          await window.ensureMobileBookCached(b.id);
+          toast('已离线缓存到手机本机');
+        }
+      } catch (err) { toast(err.message || '下载失败'); }
+    };
+  }
+
   /* ── 启动初始化 ── */
   initIosViewportLock();
   initMobileMargins();
@@ -546,4 +762,5 @@
   initMobileBottomBar();
   initTouchReadingGestures();
   initDrawerSwipeAndPullRefresh();
+  initMobilePolishAndLongPress();
 })();

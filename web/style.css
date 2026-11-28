@@ -750,6 +750,7 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
 
 /* 桌面端默认隐藏手机专属控件 */
 .mobile-bar{ display:none }
+.mobile-read-head{ display:none }
 .mobile-only-chk{ display:none }
 .pull-hint{
   text-align:center; font-size:.84em; color:var(--muted);
@@ -859,7 +860,12 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     grid-template-columns:repeat(3, minmax(0, 1fr));
     gap:2.15em 1.28em;
   }
-  .grid:not(.book-list) .card:hover{ transform:none }
+  .grid:not(.book-list) .card{
+    user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+  }
+  .card .cover img{
+    -webkit-touch-callout:none; pointer-events:none;
+  }
   .grid:not(.book-list) .card:active .cover{
     transform:scale(.965);
     transition:transform .12s ease;
@@ -991,11 +997,26 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   #topbar .tb-right{ margin-left:0; max-width:none; overflow:visible }
   #topbar .ic{ min-width:38px; min-height:38px; padding:.35em .5em }
 
-  /* 沉浸阅读微页脚 */
-  #statusbar{
-    background:transparent; backdrop-filter:none;
-    padding:.25em 1.2em calc(.35em + env(safe-area-inset-bottom, 0px));
-    font-size:.72em; opacity:.55; pointer-events:none;
+  /* 沉浸阅读书卷天头（当前章名）与地脚（本章剩余分钟 + 进度），呼出菜单时自动隐去 */
+  .mobile-read-head{
+    display:block;
+    position:fixed; top:0; left:0; right:0; z-index:44;
+    padding:calc(.42em + env(safe-area-inset-top, 0px)) calc(var(--padR) * 1% + env(safe-area-inset-right, 0px)) .6em calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
+    background:linear-gradient(var(--bg) 68%, transparent);
+    font-size:.73em; color:var(--muted); opacity:.62;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    pointer-events:none;
+    transition:opacity .2s ease;
+  }
+  html[data-chrome="1"] .mobile-read-head{ opacity:0 !important }
+
+  #statusbar,
+  html[data-chrome="0"] #statusbar{
+    background:linear-gradient(transparent, var(--bg) 42%);
+    backdrop-filter:none;
+    padding:.65em calc(var(--padR) * 1% + env(safe-area-inset-right, 0px)) calc(.36em + env(safe-area-inset-bottom, 0px)) calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
+    font-size:.73em; opacity:.62; pointer-events:none;
+    font-variant-numeric:tabular-nums;
     transform:none !important;
   }
   #statusbar #stChap{ display:none }
@@ -1003,7 +1024,7 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
 
   /* 正文版心：直接响应 --padL / --padR（0%～34% 丝滑跟手），开启中日文标点挤压与悬挂 */
   #page{
-    padding-top:calc(4.1em + env(safe-area-inset-top, 0px));
+    padding-top:calc(3.6em + env(safe-area-inset-top, 0px));
     padding-bottom:calc(6.5em + env(safe-area-inset-bottom, 0px));
     padding-left:calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
     padding-right:calc(var(--padR) * 1% + env(safe-area-inset-right, 0px));
@@ -1027,18 +1048,22 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     display:none !important;
   }
 
-  /* 选中文字底部工具条：毛玻璃规整双排 */
+  /* 选中文字底部工具条：毛玻璃规整双排（上排 5 颗划线色点 + 下排等宽快捷按钮，绝不折成三行） */
   html[data-touch="1"] .seltool{
-    background:color-mix(in srgb, var(--card) 92%, transparent);
-    backdrop-filter:blur(18px) saturate(1.3); -webkit-backdrop-filter:blur(18px) saturate(1.3);
-    border-radius:18px; padding:10px 10px; gap:6px 4px;
+    display:flex; flex-wrap:wrap;
+    background:color-mix(in srgb, var(--card) 94%, transparent);
+    backdrop-filter:blur(20px) saturate(1.35); -webkit-backdrop-filter:blur(20px) saturate(1.35);
+    border-radius:18px; padding:10px 10px; gap:8px 4px;
   }
   html[data-touch="1"] .seltool .colors{
     flex:1 1 100%; justify-content:space-evenly; padding-bottom:2px;
   }
   html[data-touch="1"] .seltool .dot{ width:36px; height:36px; min-height:36px }
   html[data-touch="1"] .seltool button[data-act]{
-    flex:1 1 auto; min-height:40px; padding:.4em .45em; font-size:.86em; text-align:center;
+    flex:1 1 0; min-width:0; min-height:40px; padding:.4em .2em;
+    font-size:.85em; text-align:center;
+    background:color-mix(in srgb, var(--fg) 4.5%, transparent);
+    border-radius:10px;
   }
 
   /* 大拇指底部操控栏 */
@@ -1109,21 +1134,70 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     width:36px; height:4px; border-radius:99px; background:var(--line);
   }
 
-  /* 5. 批注输入气泡固定顶部安全区防键盘遮挡 */
+  /* 5. 批注输入气泡固定顶部安全区防键盘遮挡，双排按钮不拥挤 */
   .notepop{
     position:fixed !important;
     left:10px !important; right:10px !important;
     top:calc(env(safe-area-inset-top, 0px) + 10px) !important;
     width:auto !important; z-index:105;
-    border-radius:16px; padding:.9em;
+    border-radius:16px; padding:.95em;
     box-shadow:0 16px 48px rgba(0,0,0,.38);
   }
   .notepop textarea{ min-height:4.8em; max-height:26dvh }
+  .notepop .np-row{ flex-wrap:wrap; gap:.6em .45em }
+  .notepop .np-row .colors{
+    flex:1 1 100%; justify-content:space-between; padding:0 .2em .2em;
+  }
+  .notepop .np-row .colors .dot{ width:30px; height:30px }
+  .notepop .np-row .grow{ display:none }
+  .notepop .np-row .btn{ flex:1 1 auto; min-height:38px; text-align:center }
+
+  /* 6. 脚注预览与长按书封菜单采用 iOS 底部圆角弹出卡片 + 看图器避开刘海屏 */
+  #footnotePreview{
+    margin:auto 0 0; width:100%; max-width:100%; max-height:72dvh;
+    border-left:0; border-right:0; border-bottom:0;
+    border-radius:20px 20px 0 0;
+    padding-bottom:env(safe-area-inset-bottom, 0px);
+    box-shadow:0 -16px 44px rgba(0,0,0,.28);
+  }
+  #footnotePreview::backdrop{ background:rgba(0,0,0,.32); backdrop-filter:blur(3px) }
+
+  .lb-bar{
+    padding:calc(.75em + env(safe-area-inset-top, 0px)) .9em .75em;
+    gap:.5em;
+  }
+  .lb-bar button{ min-width:38px; height:38px }
 
   .modal{ padding:.65em; align-items:flex-end }
   .modal-box{
     width:100%; max-height:86dvh;
-    border-radius:18px;
+    border-radius:20px;
     padding-bottom:env(safe-area-inset-bottom, 0px);
+  }
+  .book-sheet-meta{
+    display:flex; gap:.95em; align-items:flex-start; margin-bottom:1.05em;
+  }
+  .book-sheet-cov{
+    width:62px; height:88px; flex:0 0 62px; border-radius:4px 7px 7px 4px;
+    overflow:hidden; background:var(--bg); border:1px solid var(--line);
+    display:flex; align-items:center; justify-content:center;
+    font-size:.72em; text-align:center; padding:.4em; color:var(--muted);
+    box-shadow:0 4px 12px -4px rgba(0,0,0,.2);
+  }
+  .book-sheet-cov img{ width:100%; height:100%; object-fit:cover; display:block }
+  .book-sheet-info{ flex:1; min-width:0 }
+  .book-sheet-title{ font-size:1.04em; font-weight:600; line-height:1.42; color:var(--fg); margin:0 0 .28em }
+  .book-sheet-author{ font-size:.86em; color:var(--muted); margin-bottom:.38em }
+  .book-sheet-stats{ display:flex; flex-wrap:wrap; gap:.35em .55em; font-size:.78em; color:var(--muted) }
+  .book-sheet-stats span{
+    background:color-mix(in srgb, var(--fg) 5.5%, transparent);
+    padding:.14em .52em; border-radius:999px;
+  }
+  .book-sheet-actions{
+    display:flex; flex-direction:column; gap:.5em;
+  }
+  .book-sheet-actions .btn{
+    width:100%; min-height:44px; border-radius:12px; font-size:.95em;
+    display:flex; align-items:center; justify-content:center;
   }
 }

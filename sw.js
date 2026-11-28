@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-c16e068b44';
+const SHELL_CACHE = 'jingdu-shell-9e7b602c0f';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -69,7 +69,14 @@ function idbGet(storeName, key) {
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(SHELL_CACHE)
-      .then(cache => cache.addAll(SHELL_ASSETS))
+      .then(cache => Promise.all(
+        SHELL_ASSETS.map(url =>
+          fetch(new Request(url, { cache: 'reload' })).then(resp => {
+            if (!resp.ok) throw new Error('Failed to precache ' + url);
+            return cache.put(url, resp);
+          })
+        )
+      ))
       .then(() => self.skipWaiting())
   );
 });

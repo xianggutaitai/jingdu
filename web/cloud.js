@@ -1536,9 +1536,35 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
   if (IS_CLOUD_STANDALONE) {
     document.documentElement.dataset.cloudStandalone = '1';
 
-    // 注册离线 Service Worker
+    // 注册离线 Service Worker，并支持后台静默检测新版本无感生效
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      let swRefreshing = false;
+      let pendingReloadOnShelf = false;
+      const hadController = !!navigator.serviceWorker.controller;
+
+      navigator.serviceWorker.register('./sw.js').then(reg => {
+        setTimeout(() => reg.update().catch(() => {}), 1500);
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) reg.update().catch(() => {});
+        });
+      }).catch(() => {});
+
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || swRefreshing) return;
+        if (document.documentElement.dataset.view === 'library' && document.getElementById('modal')?.hidden) {
+          swRefreshing = true;
+          location.reload();
+        } else {
+          pendingReloadOnShelf = true;
+        }
+      });
+
+      new MutationObserver(() => {
+        if (pendingReloadOnShelf && !swRefreshing && document.documentElement.dataset.view === 'library') {
+          swRefreshing = true;
+          location.reload();
+        }
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-view'] });
     }
 
     // 首次启动 Service Worker 尚未接管前的图片兜底回填
@@ -2063,6 +2089,15 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     if (IS_CLOUD_STANDALONE) openStandaloneCloudModal();
     else openPcCloudModal();
   };
+  window.ensureMobileBookCached = async bid => {
+    if (!IS_CLOUD_STANDALONE) return true;
+    await ensureBookDownloadedOnDevice(bid, true);
+    if (typeof loadLibrary === 'function' && document.documentElement.dataset.view === 'library') {
+      await loadLibrary();
+    }
+    return true;
+  };
+  window.isMobileBookCached = bid => !IS_CLOUD_STANDALONE || cloudRuntime.cachedBookSet.has(bid);
   window.hydrateAllBookImages = hydrateAllBookImages;
   window.triggerMobilePullSync = async () => {
     if (IS_CLOUD_STANDALONE) return syncStandaloneWithDrive({ silent: false });
