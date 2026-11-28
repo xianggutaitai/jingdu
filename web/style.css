@@ -21,18 +21,13 @@
   --dur: .18s;
 }
 
-/* ── 主题（宣纸松烟色温：低眩光、柔和衬度、耐长读） ── */
+/* ── 主题（仅保留纸白与黑色两档纯粹底色） ── */
 html[data-theme="paper"]{ --bg:#f6f3ec; --fg:#2c2926; --muted:#8e8679; --line:#e6e0d4; --card:#fcfaf5; --accent:#9e5634; --chrome:rgba(246,243,236,.84) }
-html[data-theme="warm"] { --bg:#f3e7cf; --fg:#393126; --muted:#8d7f67; --line:#e2d4b7; --card:#faf2e2; --accent:#965a24; --chrome:rgba(243,231,207,.86) }
-html[data-theme="green"]{ --bg:#d5e4d5; --fg:#212c23; --muted:#6c7d6d; --line:#bfd3bf; --card:#e4efe4; --accent:#336947; --chrome:rgba(213,228,213,.86) }
-html[data-theme="white"]{ --bg:#fbfbfa; --fg:#1d1d1b; --muted:#82827e; --line:#eaeae6; --card:#ffffff; --accent:#3b5f8a; --chrome:rgba(251,251,250,.88) }
-html[data-theme="night"]{ --bg:#15171b; --fg:#aab2bc; --muted:#68707b; --line:#252931; --card:#1b1e24; --accent:#7699c2; --chrome:rgba(21,23,27,.88) }
 html[data-theme="black"]{ --bg:#000000; --fg:#dadada; --muted:#787878; --line:#222222; --card:#0c0c0c; --accent:#d9b462; --chrome:rgba(0,0,0,.9) }
-html[data-theme="custom"]{ --line:color-mix(in srgb, var(--fg) 14%, transparent); --muted:color-mix(in srgb, var(--fg) 54%, var(--bg)); --card:color-mix(in srgb, var(--fg) 3.5%, var(--bg)); --accent:color-mix(in srgb, var(--fg) 68%, #b36239); --chrome:color-mix(in srgb, var(--bg) 86%, transparent) }
 
 /* 水彩淡染划线色，温润透纸字不刺眼 */
 html{ --hl-y:#f5db8468; --hl-g:#a3d99b5c; --hl-b:#9bc8eb5c; --hl-r:#f2a7a05c; --hl-u:transparent }
-html[data-theme="night"],html[data-theme="black"]{ --hl-y:#826c2266; --hl-g:#2d643366; --hl-b:#28527866; --hl-r:#75332e66 }
+html[data-theme="black"]{ --hl-y:#826c2266; --hl-g:#2d643366; --hl-b:#28527866; --hl-r:#75332e66 }
 
 *{ box-sizing:border-box }
 /* 必须写在前面：下面 .drawer / .modal / .seltool 都设了 display:flex，
@@ -948,7 +943,7 @@ mark.flash{ animation:flash 1.6s ease-out }
 .seg button{ flex:1; padding:.4em .3em; font-size:.86em; color:var(--muted); transition:all var(--dur) }
 .seg button:hover{ background:color-mix(in srgb,var(--fg) 7%,transparent) }
 .seg button.on{ background:var(--accent); color:#fff }
-.themes{ display:grid; grid-template-columns:repeat(3,1fr); gap:.5em }
+.themes{ display:grid; grid-template-columns:repeat(2,1fr); gap:.5em }
 .themes button{ background:var(--sw); color:var(--sf); border:1px solid var(--line); border-radius:8px; padding:.75em .2em; font-size:.85em; transition:all var(--dur) }
 .themes button.on{ outline:2px solid var(--accent); outline-offset:1px }
 .cpair{ display:flex; align-items:center; gap:.4em; font-size:.85em; color:var(--muted) }

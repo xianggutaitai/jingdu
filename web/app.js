@@ -273,9 +273,12 @@ function applySettings() {
   const f = FONTS.find(x => x[0] === S.font) || FONTS[0];
   r.setProperty('--font', f[2]);
 
+  S.theme = (S.theme === 'black' || S.theme === 'night') ? 'black' : 'paper';
+  S.bg = '';
+  S.fg = '';
   H.dataset.theme = S.theme;
-  if (S.theme === 'custom') { r.setProperty('--bg', S.bg); r.setProperty('--fg', S.fg); }
-  else { r.removeProperty('--bg'); r.removeProperty('--fg'); }
+  r.removeProperty('--bg');
+  r.removeProperty('--fg');
   $('#fsRead').textContent = S.fs;
   syncPanel();
 }
@@ -355,7 +358,6 @@ function initPanel() {
   $('#btnUndoType').onclick = undoType;
   $$('#segAlign button').forEach(b => b.onclick = () => set('align', b.dataset.v));
   $$('#themeRow button').forEach(b => b.onclick = () => set('theme', b.dataset.theme));
-  $('#btnCustom').onclick = () => { S.bg = $('#cBg').value; S.fg = $('#cFg').value; set('theme', 'custom'); };
   const padL = $('.ctl[data-k="padL"] input'), padR = $('.ctl[data-k="padR"] input');
   padL.addEventListener('input', () => { if ($('#lockPad').checked) set('padR', +padL.value); });
   padR.addEventListener('input', () => { if ($('#lockPad').checked) set('padL', +padR.value); });
@@ -2499,8 +2501,6 @@ initShareCard();
     }
     for (const k of Object.keys(S)) if (!(k in DEF)) delete S[k];
   } catch { S = { ...DEF }; }
-  $('#cBg').value = S.bg || '#f7f4ee';
-  $('#cFg').value = S.fg || '#2b2825';
   initPanel();
   initReadingPreferences();
   applySettings();

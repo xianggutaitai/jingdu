@@ -11,10 +11,6 @@
 (() => {
   const THEME_COLORS = {
     paper: '#f6f3ec',
-    warm: '#f3e7cf',
-    green: '#d5e4d5',
-    white: '#fbfbfa',
-    night: '#15171b',
     black: '#000000'
   };
 
@@ -174,13 +170,11 @@
     window.addEventListener('resize', syncPadSliderRange);
   }
 
-  /* ── 2. 状态栏颜色与夜间/日间一键切换 ── */
+  /* ── 2. 状态栏颜色与夜间(黑色)/日间(纸白)一键切换 ── */
   function syncThemeMetaAndNightBtn() {
-    const theme = document.documentElement.dataset.theme || 'paper';
-    const isDark = theme === 'night' || theme === 'black';
-    const color = theme === 'custom'
-      ? (S.bg || '#f7f4ee')
-      : (THEME_COLORS[theme] || '#f7f4ee');
+    const rawTheme = document.documentElement.dataset.theme || 'paper';
+    const isDark = rawTheme === 'black' || rawTheme === 'night';
+    const color = isDark ? THEME_COLORS.black : THEME_COLORS.paper;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', color);
 
@@ -188,26 +182,15 @@
     const btn = document.getElementById('mbNight');
     if (lbl) lbl.textContent = isDark ? '日间' : '夜间';
     if (btn) btn.classList.toggle('on', isDark);
-
-    if (!isDark && theme !== 'custom') {
-      try { localStorage.setItem(DAY_THEME_KEY, theme); } catch { }
-    }
   }
 
   function toggleDayNight() {
     const cur = document.documentElement.dataset.theme || 'paper';
-    const isDark = cur === 'night' || cur === 'black';
-    let target = 'night';
-    if (isDark) {
-      try { target = localStorage.getItem(DAY_THEME_KEY) || 'paper'; } catch { target = 'paper'; }
-      if (target === 'night' || target === 'black') target = 'paper';
-    } else {
-      try { localStorage.setItem(DAY_THEME_KEY, cur); } catch { }
-      target = 'night';
-    }
+    const isDark = cur === 'black' || cur === 'night';
+    const target = isDark ? 'paper' : 'black';
     set('theme', target);
     syncThemeMetaAndNightBtn();
-    toast(target === 'night' ? '已切换夜间护眼模式' : '已恢复日间阅读模式', 1400);
+    toast(target === 'black' ? '已切换黑色夜间模式' : '已恢复纸白日间模式', 1400);
   }
 
   const rootObserver = new MutationObserver(muts => {
