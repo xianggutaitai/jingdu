@@ -1028,22 +1028,23 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
   .mobile-read-head{
     display:block;
     position:fixed; top:0; left:0; right:0; z-index:44;
-    padding:calc(.46em + env(safe-area-inset-top, 0px)) calc(var(--padR) * 1% + env(safe-area-inset-right, 0px)) .65em calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
-    background:linear-gradient(var(--bg) 68%, transparent);
-    font-size:.71em; color:var(--muted); opacity:.42; letter-spacing:.03em;
+    padding:calc(.5em + env(safe-area-inset-top, 0px)) calc(var(--padR) * 1% + env(safe-area-inset-right, 0px)) .9em calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
+    background:linear-gradient(var(--bg) 62%, color-mix(in srgb, var(--bg) 85%, transparent) 82%, transparent);
+    font-size:.7em; color:var(--muted); opacity:.42; letter-spacing:.04em;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
     pointer-events:none;
     transition:opacity .24s ease;
   }
+  .mobile-read-head.at-head,
   html[data-chrome="1"] .mobile-read-head{ opacity:0 !important }
 
   #statusbar,
   html[data-chrome="0"] #statusbar{
-    background:linear-gradient(transparent, var(--bg) 48%);
+    background:linear-gradient(transparent, color-mix(in srgb, var(--bg) 90%, transparent) 34%, var(--bg) 56%);
     backdrop-filter:none;
     justify-content:flex-end;
-    padding:.7em calc(var(--padR) * 1% + env(safe-area-inset-right, 0px)) calc(.4em + env(safe-area-inset-bottom, 0px)) calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
-    font-size:.7em; opacity:.42; letter-spacing:.04em; pointer-events:none;
+    padding:1.15em calc(var(--padR) * 1% + env(safe-area-inset-right, 0px)) calc(.48em + env(safe-area-inset-bottom, 0px)) calc(var(--padL) * 1% + env(safe-area-inset-left, 0px));
+    font-size:.69em; opacity:.68; color:color-mix(in srgb, var(--muted) 68%, var(--bg)); letter-spacing:.04em; pointer-events:none;
     font-variant-numeric:tabular-nums;
     transform:none !important;
   }

@@ -547,15 +547,22 @@
     const a = typeof currentAnchor === 'function' ? currentAnchor() : null;
     if (!a) return;
     const sp = book.spine?.[a.ch];
+    const art = typeof artOf === 'function' ? artOf(a.ch) : null;
+    const headingEl = art?.querySelector('h1, h2, h3');
     let chTitle = sp?.title || '';
     if (!chTitle || /^第\s*\d+\s*[节章]$/.test(chTitle)) {
-      const domH = (typeof artOf === 'function' ? artOf(a.ch) : null)?.querySelector('h1, h2, h3')?.textContent?.trim();
+      const domH = headingEl?.textContent?.trim();
       chTitle = domH ? domH.slice(0, 32) : '';
     }
     const headEl = document.getElementById('mobileReadHead');
-    if (headEl) headEl.textContent = chTitle;
+    if (headEl) {
+      headEl.textContent = chTitle;
+      // 遵循纸书装帧规范：章节标题本身仍在视口上半屏可见时，隐去天头章名避免重复
+      const hRect = headingEl?.getBoundingClientRect?.();
+      const headingVisible = !!(hRect && hRect.bottom > 16 && hRect.top < window.innerHeight * 0.35);
+      headEl.classList.toggle('at-head', headingVisible || !chTitle);
+    }
 
-    // 禅意减法：去掉倒计时与双重百分比，仅在右下角保留安静克制的全书进度（如纸书页脚微码）
     const stLeft = document.getElementById('stChapter');
     const stRight = document.getElementById('stPct');
     const pct = typeof pctOf === 'function' ? pctOf(a.ch, a.off) : 0;
