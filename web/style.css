@@ -194,12 +194,12 @@ html[data-view="library"] #reader:not(.book-closing-layer){ display:none }
 .cover img{ width:100%; height:100%; object-fit:cover; display:block }
 .cover .fallback{ padding:1.1em; text-align:center; font-family:"Songti SC","STSong","Noto Serif SC",serif; font-size:.92em; line-height:1.55; color:var(--fg); opacity:.82 }
 .card h3{
-  font-size:1.15em; font-weight:600; margin:.76em 0 .22em; line-height:1.46;
+  font-size:1.15em; font-weight:600; margin:.74em 0 0; line-height:1.46;
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
   overflow:hidden; text-overflow:ellipsis; word-break:break-word;
 }
-.card .by{ font-size:.82em; color:var(--muted); opacity:.88 }
-.card .meta{ font-size:.76em; color:var(--muted); opacity:.78; margin-top:.28em; display:flex; gap:.5em; flex-wrap:wrap }
+.card .by,
+.card .meta,
 .card .bar{ display:none !important }
 .card .del{ position:absolute; top:.4em; right:.4em; background:rgba(24,22,20,.48); backdrop-filter:blur(4px); color:#fff; width:1.7em; height:1.7em; border-radius:50%; opacity:0; transition:opacity var(--dur); line-height:1 }
 .card:hover .del{ opacity:1 }

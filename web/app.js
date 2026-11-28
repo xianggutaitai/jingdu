@@ -2085,8 +2085,6 @@ function renderBookCard(b) {
   } else {
     cov = `<div class="fallback">${esc(cleanTitle).slice(0, 30)}</div>`;
   }
-  const offlineMeta = (isStandalone && b.cached)
-    ? `<span class="meta-offline">已缓存</span>` : '';
   const cachedTitleBadge = (isStandalone && b.cached)
     ? `<span class="cached-mark" title="已缓存" aria-label="已缓存"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.35"/><path d="M5.15 8.15l1.9 1.9 3.8-3.9"/></svg></span>`
     : '';
@@ -2099,13 +2097,6 @@ function renderBookCard(b) {
       ${b.srcOk === false ? '<span class="warn-src">源文件失联</span>' : ''}
     </div>
     <h3 title="${esc(cleanTitle)}">${b.pinned ? '<span class="pin-label">置顶 · </span>' : ''}${cachedTitleBadge}${esc(cleanTitle)}</h3>
-    ${b.author ? `<div class="by">${esc(b.author)}</div>` : ''}
-    <div class="meta">
-      <span>${b.chars > 9999 ? Math.round(b.chars / 10000) + ' 万字' : b.chars + ' 字'}</span>
-      ${offlineMeta}
-      ${b.pages ? `<span>${b.pages} 页</span>` : ''}
-      ${b.notes ? `<span>${b.notes} 条笔记</span>` : ''}
-    </div>
   </div>`;
 }
 
