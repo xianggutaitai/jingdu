@@ -1,9 +1,9 @@
-/* ══════════════ 静读 · 手机端极速磁性男声听书引擎 (tts.js v3) ══════════════
- * 极速低延迟架构：
- * 1. 首句微切分（First-Clause Micro-Split）：起播首句按首个标点切分为 8～22 字短句，首字出声压至 ~0.15s；
- * 2. 原生硬件预排管线（iOS AVSpeechSynthesizer 3 句超前入队）：句间绝不调用 cancel() 重置引擎，实现 0ms 无缝连读；
- * 3. 流式音频 4 路并发预取 + 原生保调变速（preservesPitch）：调速 0ms 即刻响应不重算，第 2 句起全程内存零等待；
- * 4. 支持一键接入国内极速云端大模型语音（硅基流动 CosyVoice2 / MiniMax / 豆包 / OpenAI 兼容 `/v1/audio/speech` 接口，长按音色键即可配置）。
+/* ══════════════ 静读 · 手机端极速超拟人磁性男声听书引擎 (tts.js v4) ══════════════
+ * 彻底解决苹果 iOS WebKit 沙盒屏蔽系统下载的 Siri/李牧语音包（仅向网页暴露机械女声「婷婷」）的底层限制：
+ * 1. 原生直连国内超拟人语音大模型（默认预置硅基流动 `FunAudioLLM/CosyVoice2-0.5B`，CORS 直连免梯子，首包 ~0.2s），
+ *    粘贴一枚 `sk-...` 密钥即可一键开启播音级磁性男声（charles / benjamin / alex），密钥自动随私人云盘备份；
+ * 2. 同时内置微软 Azure 东亚节点（香港 `eastasia`，每月 50 万字免费）`zh-CN-YunjianNeural` 有声书演播腔 SSML 直连；
+ * 3. 首句微切分（6～22 字极速开口）+ 4 路并发超前预合成 + 原生保调实时变速（preservesPitch，调速 0ms 不重算）。
  */
 'use strict';
 
@@ -14,34 +14,40 @@
     ('ontouchstart' in window) ||
     navigator.maxTouchPoints > 0;
 
-  const PREF_KEY = 'jingdu.tts.prefs.v3';
+  const PREF_KEY = 'jingdu.tts.prefs.v4';
   const VOICE_STYLES = [
     {
       key: 'yunjian',
-      label: '磁性低沉',
+      label: '磁性男声',
+      cosyVoice: 'FunAudioLLM/CosyVoice2-0.5B:charles', // 官方磁性男声
+      azureVoice: 'zh-CN-YunjianNeural',
+      azureStyle: 'narration-relaxed',
       pitch: 0.96,
-      neuralPitch: 1.0,    // 李牧/Siri 优化音质本身即为醇厚男低音，保持 1.0 原生共振峰零电音失真
-      rateMul: 0.95,
-      rank: /李牧|Li-Mu|Limu|siri_male|Siri.*2|Yunjian|Reed|Kangkang|Male|男/i,
-      cloudVoice: 'FunAudioLLM/CosyVoice2-0.5B:benjamin'
+      neuralPitch: 1.0,
+      rateMul: 0.96,
+      rank: /李牧|Li-Mu|Limu|siri_male|Yunjian|Reed|Kangkang|Male|男/i
     },
     {
       key: 'yunyang',
-      label: '温润醇厚',
+      label: '低沉醇厚',
+      cosyVoice: 'FunAudioLLM/CosyVoice2-0.5B:benjamin', // 官方低沉男声
+      azureVoice: 'zh-CN-YunyangNeural',
+      azureStyle: 'narration-professional',
       pitch: 0.98,
       neuralPitch: 1.0,
       rateMul: 0.98,
-      rank: /李牧|Li-Mu|Limu|Eddy|Yunyang|Yunxi|Reed|Male|男/i,
-      cloudVoice: 'FunAudioLLM/CosyVoice2-0.5B:alex'
+      rank: /李牧|Li-Mu|Limu|Eddy|Yunyang|Yunxi|Reed|Male|男/i
     },
     {
       key: 'brian',
-      label: '清朗儒雅',
+      label: '沉稳温润',
+      cosyVoice: 'FunAudioLLM/CosyVoice2-0.5B:alex',     // 官方沉稳男声
+      azureVoice: 'en-US-BrianMultilingualNeural',
+      azureStyle: '',
       pitch: 1.0,
-      neuralPitch: 1.02,
-      rateMul: 1.02,
-      rank: /Rocko|Reed|Yu-shu|WanLung|YunJhe|李牧|Li-Mu|Male|男/i,
-      cloudVoice: 'FunAudioLLM/CosyVoice2-0.5B:charles'
+      neuralPitch: 1.0,
+      rateMul: 1.0,
+      rank: /Rocko|Reed|Yu-shu|WanLung|YunJhe|李牧|Li-Mu|Male|男/i
     }
   ];
   const SPEEDS = [0.9, 1.0, 1.15, 1.3, 1.5];
@@ -49,30 +55,58 @@
   let prefs = {
     voice: 'yunjian',
     speed: 1.0,
-    apiUrl: '',     // 可选：如 https://api.siliconflow.cn/v1/audio/speech 或自建 Worker
+    provider: 'siliconflow', // 'siliconflow' | 'azure' | 'custom'
     apiKey: '',
+    azureRegion: 'eastasia',
+    apiUrl: 'https://api.siliconflow.cn/v1/audio/speech',
     apiModel: 'FunAudioLLM/CosyVoice2-0.5B',
-    apiCustomVoice: ''
+    apiCustomVoice: '',
+    _mt: 0
   };
   try {
-    const saved = JSON.parse(localStorage.getItem(PREF_KEY) || localStorage.getItem('jingdu.tts.prefs.v2') || 'null');
+    const saved = JSON.parse(
+      localStorage.getItem(PREF_KEY) ||
+      localStorage.getItem('jingdu.tts.prefs.v3') ||
+      'null'
+    );
     if (saved && typeof saved === 'object') prefs = { ...prefs, ...saved };
   } catch { }
 
-  function savePrefs() {
+  function syncPrefsFromCloudIfNewer() {
+    if (typeof window.getCloudTtsConfig !== 'function') return;
+    const remote = window.getCloudTtsConfig();
+    if (remote && typeof remote === 'object' && remote.apiKey && (remote._mt || 0) > (prefs._mt || 0)) {
+      prefs = { ...prefs, ...remote };
+      try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { }
+    }
+  }
+
+  function savePrefs(syncToCloud = false) {
+    if (syncToCloud) prefs._mt = Date.now();
     try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { }
+    if (syncToCloud && typeof window.saveCloudTtsConfig === 'function') {
+      window.saveCloudTtsConfig({
+        provider: prefs.provider,
+        apiKey: prefs.apiKey,
+        azureRegion: prefs.azureRegion,
+        apiUrl: prefs.apiUrl,
+        apiModel: prefs.apiModel,
+        apiCustomVoice: prefs.apiCustomVoice,
+        _mt: prefs._mt
+      });
+    }
   }
 
   const state = {
     active: false,
     playing: false,
     loading: false,
-    mode: 'webspeech',  // 'cloud-pack' | 'stream' | 'webspeech'
+    mode: 'stream',     // 'cloud-pack' | 'stream' | 'webspeech'
     session: 0,
     ch: 0,
-    units: [],          // [{ paraEl, paraIdx, text }]
+    units: [],
     idx: 0,
-    wsQueuedUpTo: -1,   // WebSpeech 原生队列已超前推入的最大索引
+    wsQueuedUpTo: -1,
     prefetchCache: new Map(),
     blobUrls: [],
     packCues: [],
@@ -91,6 +125,12 @@
     audio.mozPreservesPitch = true;
     audio.webkitPreservesPitch = true;
   } catch { }
+
+  function escXml(s) {
+    return String(s || '').replace(/[&<>'"]/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&apos;', '"': '&quot;'
+    }[c]));
+  }
 
   function refreshSystemVoices() {
     if (typeof speechSynthesis === 'undefined') return;
@@ -113,8 +153,7 @@
       .trim();
   }
 
-  // 紧凑分句（单句 ≤ 62 字）：彻底规避长段合成卡顿，也让 iOS WebSpeech 永不触发 15 秒超时中断
-  function splitParagraphSentences(text, maxLen = 62) {
+  function splitParagraphSentences(text, maxLen = 68) {
     if (text.length <= maxLen) return [text];
     const parts = text.split(/(?<=[。！？；!?;…])\s*/).filter(Boolean);
     const out = [];
@@ -143,7 +182,6 @@
     return out.length ? out : [text.slice(0, maxLen)];
   }
 
-  // 对起播第 1 句执行微切分（首个逗号/停顿处即刻切出 6～24 字首片），让第一声朗读在 ~0.15s 内瞬间响起！
   function microSplitStarterUnit(units, startIdx) {
     const u = units[startIdx];
     if (!u || u.text.length <= 22) return;
@@ -169,7 +207,7 @@
       const cleaned = cleanTextForSpeech(el.textContent || '');
       if (!cleaned || !/[\u4e00-\u9fa5A-Za-z0-9]/.test(cleaned)) return;
       paras.push({ el, pIdx, text: cleaned });
-      const chunks = splitParagraphSentences(cleaned, 62);
+      const chunks = splitParagraphSentences(cleaned, 68);
       for (const ck of chunks) {
         units.push({ paraEl: el, paraIdx: pIdx, text: ck });
       }
@@ -259,8 +297,31 @@
   }
 
   function resolveStreamConfig() {
-    if (prefs.apiUrl && /^https?:\/\//i.test(prefs.apiUrl.trim())) {
-      return { kind: 'custom-cloud', url: prefs.apiUrl.trim(), key: (prefs.apiKey || '').trim() };
+    syncPrefsFromCloudIfNewer();
+    const key = (prefs.apiKey || '').trim();
+    if (prefs.provider === 'azure' && key) {
+      const reg = (prefs.azureRegion || 'eastasia').trim();
+      return {
+        kind: 'azure',
+        url: `https://${reg}.tts.speech.microsoft.com/cognitiveservices/v1`,
+        key
+      };
+    }
+    if (prefs.provider === 'siliconflow' && key) {
+      return {
+        kind: 'openai',
+        url: 'https://api.siliconflow.cn/v1/audio/speech',
+        key,
+        model: 'FunAudioLLM/CosyVoice2-0.5B'
+      };
+    }
+    if (prefs.provider === 'custom' && prefs.apiUrl && /^https?:\/\//i.test(prefs.apiUrl.trim())) {
+      return {
+        kind: /\/audio\/speech/i.test(prefs.apiUrl) ? 'openai' : 'custom-json',
+        url: prefs.apiUrl.trim(),
+        key,
+        model: prefs.apiModel || 'FunAudioLLM/CosyVoice2-0.5B'
+      };
     }
     if (!(typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE)) {
       return { kind: 'lan-server', url: '/api/tts', key: '' };
@@ -272,35 +333,60 @@
     const cfg = resolveStreamConfig();
     if (!cfg) return Promise.reject(new Error('no-stream-endpoint'));
     const styleObj = currentVoiceStyle();
-    const cacheKey = `${cfg.url}|${prefs.voice}|${prefs.apiCustomVoice}|${text}`;
+    const cacheKey = `${cfg.kind}|${cfg.url}|${prefs.voice}|${prefs.apiCustomVoice}|${text}`;
     if (state.prefetchCache.has(cacheKey)) return state.prefetchCache.get(cacheKey);
 
     let reqInit;
-    if (cfg.kind === 'custom-cloud') {
-      const headers = { 'Content-Type': 'application/json' };
-      if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
-      const isOpenAiSpeech = /\/audio\/speech/i.test(cfg.url);
-      const bodyPayload = isOpenAiSpeech
-        ? {
-            model: prefs.apiModel || 'FunAudioLLM/CosyVoice2-0.5B',
-            input: text,
-            voice: prefs.apiCustomVoice || styleObj.cloudVoice,
-            response_format: 'mp3',
-            speed: 1.0
-          }
-        : { text, voice: prefs.voice, speed: 1.0 };
-      reqInit = { method: 'POST', headers, body: JSON.stringify(bodyPayload) };
-    } else {
-      // 统一按 1.0x 原速合成，前端用 preservesPitch 0ms 实时无损调速，缓存跨语速 100% 复用！
+    if (cfg.kind === 'azure') {
+      const vName = prefs.apiCustomVoice || styleObj.azureVoice;
+      const inner = styleObj.azureStyle
+        ? `<mstts:express-as style="${styleObj.azureStyle}" styledegree="1.15"><prosody rate="-3%" pitch="-2%">${escXml(text)}</prosody></mstts:express-as>`
+        : `<prosody rate="-2%" pitch="-2%">${escXml(text)}</prosody>`;
+      const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="zh-CN"><voice name="${vName}">${inner}</voice></speak>`;
       reqInit = {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Ocp-Apim-Subscription-Key': cfg.key,
+          'Content-Type': 'application/ssml+xml',
+          'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3'
+        },
+        body: ssml
+      };
+    } else if (cfg.kind === 'openai') {
+      const headers = { 'Content-Type': 'application/json' };
+      if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
+      const modelName = cfg.model || 'FunAudioLLM/CosyVoice2-0.5B';
+      const voiceId = prefs.apiCustomVoice || (modelName.includes('CosyVoice2') ? styleObj.cosyVoice : styleObj.azureVoice);
+      reqInit = {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: modelName,
+          input: text,
+          voice: voiceId,
+          response_format: 'mp3',
+          speed: 1.0
+        })
+      };
+    } else {
+      const headers = { 'Content-Type': 'application/json' };
+      if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
+      reqInit = {
+        method: 'POST',
+        headers,
         body: JSON.stringify({ text, voice: prefs.voice, speed: 1.0 })
       };
     }
 
     const p = fetch(cfg.url, reqInit).then(async r => {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) {
+        let msg = 'HTTP ' + r.status;
+        try {
+          const errJson = await r.json();
+          msg = errJson?.message || errJson?.error?.message || msg;
+        } catch { }
+        throw new Error(msg);
+      }
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
       state.blobUrls.push(url);
@@ -316,7 +402,6 @@
     return p;
   }
 
-  // 4 路并发超前预合成：首段短句播放的 2 秒内，后续 4 句已在后台全部缓冲进内存
   function prefetchAhead() {
     if (state.mode !== 'stream') return;
     for (let k = 1; k <= 4; k++) {
@@ -329,6 +414,17 @@
     if (!v) return false;
     const sig = `${v.name || ''} ${v.voiceURI || ''}`;
     return /李牧|Li-Mu|Limu|siri|Enhanced|Premium|Natural|优化|增强|高音质/i.test(sig);
+  }
+
+  function hasWebKitExposedMaleNeuralVoice() {
+    refreshSystemVoices();
+    const voices = state.cachedVoices.length ? state.cachedVoices : (typeof speechSynthesis !== 'undefined' ? (speechSynthesis.getVoices() || []) : []);
+    return voices.some(v => {
+      const sig = `${v.name || ''} ${v.voiceURI || ''}`;
+      return (/^(zh|cmn)/i.test(v.lang || '') || /zh[-_]CN/i.test(sig)) &&
+             !/婷婷|Tingting|Ting-Ting|美佳|Meijia|善怡|Sin-ji|晓晓|Xiaoxiao|Xiaoyi|Huihui|Yaoyao|siri_female|Female|女/i.test(sig) &&
+             isNeuralAppleVoice(v);
+    });
   }
 
   function pickMaleVoiceForStyle(styleObj) {
@@ -344,7 +440,6 @@
     const malePool = zh.filter(v => !femalePat.test(`${v.name || ''} ${v.voiceURI || ''}`));
     const pool = malePool.length ? malePool : zh;
 
-    // 综合评分优选：优先命中用户刚下载的「李牧（优化音质 / Enhanced / Premium）」苹果原生神经网络男声！
     const scoreVoice = v => {
       const sig = `${v.name || ''} ${v.voiceURI || ''}`;
       let sc = 0;
@@ -353,8 +448,6 @@
       if (/Enhanced|Premium|Natural|优化|增强|高音质/i.test(sig)) sc += 95;
       if (/compact/i.test(v.voiceURI || '') && !/Enhanced|Premium|优化|增强/i.test(sig)) sc -= 20;
       if (styleObj.rank.test(sig)) sc += 35;
-      if (styleObj.key === 'yunyang' && /Eddy|Yunyang/i.test(sig) && !/李牧|Li-Mu/i.test(sig)) sc += 15;
-      if (styleObj.key === 'brian' && /Reed|Rocko/i.test(sig) && !/李牧|Li-Mu/i.test(sig)) sc += 15;
       return sc;
     };
 
@@ -364,7 +457,6 @@
     return picked;
   }
 
-  /* ── iOS 原生硬件预排管线（3 句超前入队，句间绝不调用 cancel 重置合成器！） ── */
   function fillWebSpeechQueue(session) {
     if (!state.active || session !== state.session || !state.playing) return;
     if (typeof speechSynthesis === 'undefined') {
@@ -380,8 +472,7 @@
 
     const styleObj = currentVoiceStyle();
     const chosenVoice = pickMaleVoiceForStyle(styleObj);
-    const usePureNeuralPitch = isNeuralAppleVoice(chosenVoice);
-    const targetPitch = usePureNeuralPitch ? (styleObj.neuralPitch || 1.0) : styleObj.pitch;
+    const targetPitch = isNeuralAppleVoice(chosenVoice) ? (styleObj.neuralPitch || 1.0) : styleObj.pitch;
     const maxTarget = Math.min(state.units.length - 1, state.idx + 2);
 
     while (state.wsQueuedUpTo < maxTarget) {
@@ -390,7 +481,7 @@
       if (!unit) break;
 
       const ut = new SpeechSynthesisUtterance(unit.text);
-      if (chosenVoice) ut.voice = chosenVoice;
+      try { if (chosenVoice) ut.voice = chosenVoice; } catch { }
       ut.lang = chosenVoice?.lang || 'zh-CN';
       ut.rate = Math.max(0.68, Math.min(1.75, prefs.speed * styleObj.rateMul));
       ut.pitch = targetPitch;
@@ -458,7 +549,6 @@
     const wasBusy = speechSynthesis.speaking || speechSynthesis.pending;
     if (wasBusy) {
       try { speechSynthesis.cancel(); } catch { }
-      // 避开 iOS WebKit 同帧 cancel+speak 吞掉首句与卡死音频守护进程的底层 Bug
       setTimeout(() => {
         if (state.active && session === state.session && state.playing) {
           fillWebSpeechQueue(session);
@@ -533,7 +623,6 @@
     highlightParagraph(unit.paraEl);
     state.loading = true;
     syncBarUI();
-    // 起播同时立刻并行预取后续 4 句！
     prefetchAhead();
 
     try {
@@ -547,10 +636,12 @@
       syncBarUI();
       updateMediaSession();
       prefetchAhead();
-    } catch {
+    } catch (err) {
       if (!state.active || session !== state.session) return;
-      state.mode = 'webspeech';
-      startWebSpeechPipeline(session);
+      toast('语音接口异常：' + (err.message || '连接失败'), 3800);
+      state.playing = false;
+      state.loading = false;
+      syncBarUI();
     }
   }
 
@@ -589,8 +680,18 @@
     }
   }
 
-  async function startTTSFromElement(targetParaEl = null) {
+  async function startTTSFromElement(targetParaEl = null, forceBasicFallback = false) {
     if (!book || H.dataset.view !== 'reader') return;
+    const isStandalone = typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE;
+    const hasCloudPack = isStandalone && typeof window.hasCloudBookAudio === 'function' && window.hasCloudBookAudio(book.id);
+    const streamCfg = resolveStreamConfig();
+
+    // 若在 iOS 独立端尚未配置云端大模型密钥，且苹果 WebKit 沙盒屏蔽了李牧（仅剩机械婷婷），直接弹出极简一步激活面板！
+    if (isStandalone && !hasCloudPack && !streamCfg && !forceBasicFallback && !hasWebKitExposedMaleNeuralVoice()) {
+      openTtsEngineModal({ fromReadButton: true, targetParaEl });
+      return;
+    }
+
     const session = ++state.session;
     state.active = true;
     state.playing = true;
@@ -618,17 +719,16 @@
     } else {
       state.idx = findFirstVisibleUnitIndex(units);
     }
-    // 首句微切分：确保起播第 1 句控制在 22 字以内，实现 ~0.15s 秒级开口！
     microSplitStarterUnit(state.units, state.idx);
     syncBarUI();
 
-    if (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE && typeof window.hasCloudBookAudio === 'function' && window.hasCloudBookAudio(book.id)) {
+    if (hasCloudPack) {
       const startPIdx = state.units[state.idx]?.paraIdx || 0;
       const ok = await playCloudPackChapter(session, startPIdx);
       if (ok) return;
     }
 
-    if (resolveStreamConfig()) {
+    if (streamCfg) {
       state.mode = 'stream';
       await playCurrentStreamUnit(session);
       return;
@@ -724,7 +824,7 @@
     const curPos = VOICE_STYLES.findIndex(x => x.key === prefs.voice);
     const nextStyle = VOICE_STYLES[(curPos + 1) % VOICE_STYLES.length];
     prefs.voice = nextStyle.key;
-    savePrefs();
+    savePrefs(false);
     clearPrefetchBlobs();
     toast('已切换音色：' + nextStyle.label, 1400);
     syncBarUI();
@@ -737,79 +837,125 @@
   function cycleSpeed() {
     const idx = SPEEDS.findIndex(s => Math.abs(s - prefs.speed) < 0.03);
     prefs.speed = SPEEDS[(idx + 1) % SPEEDS.length];
-    savePrefs();
+    savePrefs(false);
     syncBarUI();
     if (state.mode === 'cloud-pack' || state.mode === 'stream') {
-      // 保调实时变速：0ms 即刻生效，绝不清空已缓冲好的后续音频！
       audio.playbackRate = prefs.speed;
     } else if (state.playing && state.mode === 'webspeech') {
       startWebSpeechPipeline(++state.session);
     }
   }
 
-  function openTtsEngineModal() {
+  function openTtsEngineModal({ fromReadButton = false, targetParaEl = null } = {}) {
     if (typeof modal !== 'function') return;
-    modal('听书语音引擎设置', `
-      <div style="font-size:.9em;line-height:1.7">
+    syncPrefsFromCloudIfNewer();
+    const curProvider = prefs.provider || 'siliconflow';
+
+    modal('开启超拟人磁性男声', `
+      <div style="font-size:.9em;line-height:1.68">
         <p class="muted" style="margin-top:0">
-          <b>方式一（零配置 · 0.1s 离线秒开）</b>：在 iPhone 系统「设置 → 辅助功能 → 朗读内容 → 声音 → 中文（普通话）」下载 <b>李牧（优化音质）</b> 或 <b>Siri 声音 2</b>，本机神经网络秒开且零流量。
+          苹果 iOS 隐私沙盒禁止任何网页读取你下载的 Siri/李牧语音包（对网页仅开放旧版机械女声）。<br/>
+          <b>若想直接用刚下载的「李牧」</b>：在系统「设置 → 辅助功能 → 朗读内容」打开<b>朗读屏幕</b>，回书页<b>双指从屏幕顶部向下轻扫</b>即可系统级调用李牧！
         </p>
         <hr class="cloud-hr"/>
-        <p class="muted" style="margin:.4em 0 .6em">
-          <b>方式二（国内云端大模型磁性男声 · ~0.2s 极速流式）</b>：填入任意兼容 <code>/v1/audio/speech</code> 的接口（如<b>硅基流动 CosyVoice2</b> 免费额度或自建 Cloudflare Edge-TTS Worker），留空则使用本机引擎：
+        <p style="margin:.4em 0 .55em;font-weight:600">
+          在静读内一键开启播音级磁性男声（0.2 秒国内直连 · 免梯子）
         </p>
-        <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
-          <label>接口地址</label>
-          <input id="ttsCfgUrl" class="inp" placeholder="https://api.siliconflow.cn/v1/audio/speech" value="${(prefs.apiUrl || '').replace(/"/g, '&quot;')}"/>
+        <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em">
+          <label>语音服务</label>
+          <select id="ttsCfgProv" class="inp">
+            <option value="siliconflow" ${curProvider === 'siliconflow' ? 'selected' : ''}>硅基流动 · CosyVoice2 磁性男声（推荐）</option>
+            <option value="azure" ${curProvider === 'azure' ? 'selected' : ''}>微软 Azure 语音 · 云健深情男声（香港节点）</option>
+            <option value="custom" ${curProvider === 'custom' ? 'selected' : ''}>自定义接口（Worker / OpenAI 兼容）</option>
+          </select>
         </div>
-        <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
-          <label>API Key</label>
-          <input id="ttsCfgKey" class="inp" type="password" placeholder="sk-…（自建免密接口可留空）" value="${(prefs.apiKey || '').replace(/"/g, '&quot;')}"/>
+        <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em">
+          <label id="ttsKeyLbl">API 密钥</label>
+          <input id="ttsCfgKey" class="inp" type="password" placeholder="粘贴 sk- 开头的硅基流动密钥…" value="${(prefs.apiKey || '').replace(/"/g, '&quot;')}"/>
         </div>
-        <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
-          <label>模型名</label>
-          <input id="ttsCfgModel" class="inp" placeholder="FunAudioLLM/CosyVoice2-0.5B" value="${(prefs.apiModel || 'FunAudioLLM/CosyVoice2-0.5B').replace(/"/g, '&quot;')}"/>
+        <div id="ttsAzureRow" class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em" ${curProvider === 'azure' ? '' : 'hidden'}>
+          <label>区域代码</label>
+          <input id="ttsCfgReg" class="inp" placeholder="eastasia（香港）" value="${(prefs.azureRegion || 'eastasia').replace(/"/g, '&quot;')}"/>
         </div>
-        <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.8em">
-          <label>指定音色</label>
-          <input id="ttsCfgVoice" class="inp" placeholder="可留空（自动匹配磁性男声）" value="${(prefs.apiCustomVoice || '').replace(/"/g, '&quot;')}"/>
+        <div id="ttsCustomRows" ${curProvider === 'custom' ? '' : 'hidden'}>
+          <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
+            <label>接口地址</label>
+            <input id="ttsCfgUrl" class="inp" placeholder="https://.../v1/audio/speech" value="${(prefs.apiUrl || '').replace(/"/g, '&quot;')}"/>
+          </div>
+          <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
+            <label>模型名</label>
+            <input id="ttsCfgModel" class="inp" placeholder="FunAudioLLM/CosyVoice2-0.5B" value="${(prefs.apiModel || 'FunAudioLLM/CosyVoice2-0.5B').replace(/"/g, '&quot;')}"/>
+          </div>
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:.5em">
-          <button type="button" class="btn tiny ghost" id="ttsCfgReset">恢复本机引擎</button>
-          <button type="button" class="btn tiny" id="ttsCfgSave">保存生效</button>
+        <p class="muted" id="ttsProvHint" style="font-size:.82em;margin:.3em 0 .85em">
+          手机浏览器打开 <code>cloud.siliconflow.cn</code> 微信/短信注册即送免费额度，新建 API 密钥复制粘贴到上方即可（密钥会自动加密备份至你的私人 Google 云盘，换图标不丢失）。
+        </p>
+        <div style="display:flex;justify-content:flex-end;gap:.5em;flex-wrap:wrap">
+          ${fromReadButton ? `<button type="button" class="btn tiny ghost" id="ttsUseBasicOnce">暂用系统基础音</button>` : `<button type="button" class="btn tiny ghost" id="ttsCfgClear">清除密钥</button>`}
+          <button type="button" class="btn tiny" id="ttsCfgSave">${fromReadButton ? '保存并立即朗读' : '保存生效'}</button>
         </div>
       </div>
     `);
-    document.getElementById('ttsCfgReset').onclick = () => {
-      prefs.apiUrl = '';
-      prefs.apiKey = '';
-      savePrefs();
-      clearPrefetchBlobs();
-      closeModal();
-      toast('已恢复本机极速语音引擎');
-      if (state.active && state.playing) {
-        state.mode = resolveStreamConfig() ? 'stream' : 'webspeech';
-        startWebSpeechPipeline(++state.session);
+
+    const provSel = document.getElementById('ttsCfgProv');
+    const syncRows = () => {
+      const p = provSel.value;
+      document.getElementById('ttsAzureRow').hidden = p !== 'azure';
+      document.getElementById('ttsCustomRows').hidden = p !== 'custom';
+      const keyInp = document.getElementById('ttsCfgKey');
+      const hint = document.getElementById('ttsProvHint');
+      if (p === 'azure') {
+        keyInp.placeholder = '粘贴微软 Azure Speech 资源密钥…';
+        hint.textContent = '微软 Azure Speech 免费层每月赠送 50 万字神经网络额度，区域选 eastasia（香港）国内延迟仅 ~180ms。';
+      } else if (p === 'siliconflow') {
+        keyInp.placeholder = '粘贴 sk- 开头的硅基流动密钥…';
+        hint.innerHTML = '打开 <code>cloud.siliconflow.cn</code> 注册即送免费额度，复制一枚 <code>sk-...</code> 密钥粘贴即可（自动随你的私人云盘备份）。';
+      } else {
+        keyInp.placeholder = 'API 密钥（免密 Worker 可留空）';
+        hint.textContent = '支持任意兼容 OpenAI /v1/audio/speech 的语音接口或自建 Cloudflare Edge-TTS Worker。';
       }
     };
-    document.getElementById('ttsCfgSave').onclick = () => {
-      prefs.apiUrl = document.getElementById('ttsCfgUrl').value.trim();
-      prefs.apiKey = document.getElementById('ttsCfgKey').value.trim();
-      prefs.apiModel = document.getElementById('ttsCfgModel').value.trim() || 'FunAudioLLM/CosyVoice2-0.5B';
-      prefs.apiCustomVoice = document.getElementById('ttsCfgVoice').value.trim();
-      savePrefs();
+    provSel.onchange = syncRows;
+    syncRows();
+
+    const basicBtn = document.getElementById('ttsUseBasicOnce');
+    if (basicBtn) basicBtn.onclick = () => {
+      closeModal();
+      startTTSFromElement(targetParaEl, true);
+    };
+
+    const clrBtn = document.getElementById('ttsCfgClear');
+    if (clrBtn) clrBtn.onclick = () => {
+      prefs.apiKey = '';
+      savePrefs(true);
       clearPrefetchBlobs();
       closeModal();
-      toast(prefs.apiUrl ? '已启用云端流式大模型语音' : '已保存语音设置');
-      if (state.active && state.playing) {
-        const s = ++state.session;
-        if (resolveStreamConfig()) { state.mode = 'stream'; playCurrentStreamUnit(s); }
-        else { state.mode = 'webspeech'; startWebSpeechPipeline(s); }
+      toast('已清除云端语音密钥');
+    };
+
+    document.getElementById('ttsCfgSave').onclick = () => {
+      prefs.provider = provSel.value;
+      prefs.apiKey = document.getElementById('ttsCfgKey').value.trim();
+      prefs.azureRegion = (document.getElementById('ttsCfgReg')?.value || 'eastasia').trim() || 'eastasia';
+      if (prefs.provider === 'custom') {
+        prefs.apiUrl = (document.getElementById('ttsCfgUrl')?.value || '').trim();
+        prefs.apiModel = (document.getElementById('ttsCfgModel')?.value || 'FunAudioLLM/CosyVoice2-0.5B').trim();
+      }
+      if (prefs.provider !== 'custom' && !prefs.apiKey) {
+        toast('请先粘贴 API 密钥');
+        return;
+      }
+      savePrefs(true);
+      clearPrefetchBlobs();
+      closeModal();
+      toast('已启用超拟人磁性男声');
+      if (fromReadButton || state.active) {
+        startTTSFromElement(targetParaEl, false);
       }
     };
   }
 
-  window.openTtsEngineModal = openTtsEngineModal;
+  window.openTtsEngineModal = () => openTtsEngineModal({ fromReadButton: false });
 
   function initTTS() {
     const topBtn = document.getElementById('btnTts');
@@ -836,15 +982,7 @@
         else {
           if (typeof closePanels === 'function') closePanels();
           H.dataset.chrome = '0';
-          state.resolvedVoiceCache.clear();
-          refreshSystemVoices();
-          startTTSFromElement();
-          // 首次点开听书时轻提示当前命中的高音质系统男声
-          const v = pickMaleVoiceForStyle(currentVoiceStyle());
-          if (v?.name && !sessionStorage.getItem('jingdu.tts.voiceShown')) {
-            sessionStorage.setItem('jingdu.tts.voiceShown', '1');
-            toast('正在使用 · ' + v.name, 2200);
-          }
+          startTTSFromElement(null, false);
         }
       };
     }
@@ -859,7 +997,6 @@
     bind('ttsSpeedBtn', cycleSpeed);
     bind('ttsClose', stopTTS);
 
-    // 轻点切换音色；长按音色胶囊可呼出「听书语音引擎设置」（不增加任何多余按钮，保持禅意极简）
     const vBtn = document.getElementById('ttsVoiceBtn');
     if (vBtn) {
       let lpTimer = null;
@@ -870,7 +1007,7 @@
         lpTimer = setTimeout(() => {
           lpFired = true;
           try { navigator.vibrate?.(12); } catch { }
-          openTtsEngineModal();
+          openTtsEngineModal({ fromReadButton: false });
         }, 520);
       }, { passive: true });
       vBtn.addEventListener('touchend', () => clearTimeout(lpTimer), { passive: true });

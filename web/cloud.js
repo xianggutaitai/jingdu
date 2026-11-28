@@ -1073,6 +1073,23 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         st.notesIndex[k] = remoteState.notesIndex[k];
       }
 
+      // 4b. 合并手机端超拟人听书密钥配置（自动随私人云盘加密备份，换图标/重装不丢失）
+      const lTts = (st.ttsConfig && typeof st.ttsConfig === 'object') ? st.ttsConfig : null;
+      const rTts = (remoteState.ttsConfig && typeof remoteState.ttsConfig === 'object') ? remoteState.ttsConfig : null;
+      if (lTts && rTts) {
+        if ((lTts._mt || 0) > (rTts._mt || 0)) {
+          st.ttsConfig = lTts;
+          needPushState = true;
+        } else {
+          st.ttsConfig = rTts;
+        }
+      } else if (lTts) {
+        st.ttsConfig = lTts;
+        needPushState = true;
+      } else if (rTts) {
+        st.ttsConfig = rTts;
+      }
+
       // 仅当书架书籍/置顶/排序实际发生变动或当前网格为空时才重绘，避免静默同步打断已秒开的封面
       await persistLocalState();
       renderCloudWelcomeBanner();
@@ -1134,7 +1151,8 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
           covers: st.covers,
           progress: st.progress,
           preferences: st.preferences,
-          notesIndex: st.notesIndex
+          notesIndex: st.notesIndex,
+          ...(st.ttsConfig ? { ttsConfig: st.ttsConfig } : {})
         };
         await driveUploadJson(auth.fid, 'state.json', nextState, remoteStateFile?.id);
         cloudRuntime.dirtyState = false;
@@ -2644,6 +2662,14 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
   window.hydrateAllBookImages = hydrateAllBookImages;
   window.onJingduLibraryRendered = hydrateAllBookImages;
+  window.getCloudTtsConfig = () => cloudRuntime.state?.ttsConfig || null;
+  window.saveCloudTtsConfig = async cfg => {
+    await ensureLocalStateLoaded();
+    cloudRuntime.state.ttsConfig = cfg;
+    cloudRuntime.dirtyState = true;
+    await persistLocalState();
+    scheduleCloudSync(1500);
+  };
   window.triggerMobilePullSync = async () => {
     if (IS_CLOUD_STANDALONE) return syncStandaloneWithDrive({ silent: false });
     if (typeof loadLibrary === 'function') await loadLibrary();
