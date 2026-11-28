@@ -35,12 +35,15 @@ async function runSearch(generation) {
   if (!global && simpMode) params.set('s', '1');
   stat.textContent = '搜索中…';
   searchController = new AbortController();
+  const timeoutId = setTimeout(() => { try { searchController?.abort('timeout'); } catch { } }, 15000);
   try {
     const url = global ? '/api/search?' : '/api/book/' + encodeURIComponent(searchOrigin.bid) + '/search?';
     const response = await fetch(url + params, { signal: searchController.signal });
-    const result = await response.json();
+    const rawText = await response.text();
+    let result = {};
+    try { result = JSON.parse(rawText); } catch { throw new Error('搜索服务响应格式异常，请稍后重试'); }
     if (generation !== searchGeneration) return;
-    if (!response.ok) throw new Error(result.error || '搜索失败');
+    if (!response.ok) throw new Error(result.error || ('搜索失败 HTTP ' + response.status));
     stat.textContent = global ? `${result.bookTotal} 本 · 共 ${result.total} 处` : `共 ${result.total} 处`;
     if (global) {
       list.innerHTML = result.books.map(item =>
@@ -60,7 +63,15 @@ async function runSearch(generation) {
     $('#searchPrev').onclick = () => { searchPage--; doSearch(false); };
     $('#searchNext').onclick = () => { searchPage++; doSearch(false); };
   } catch (error) {
-    if (generation === searchGeneration && error.name !== 'AbortError') stat.textContent = error.message;
+    if (generation === searchGeneration) {
+      if (searchController?.signal?.reason === 'timeout') {
+        stat.textContent = '搜索响应超时，请检查服务或缩小搜索词重试';
+      } else if (error.name !== 'AbortError') {
+        stat.textContent = error.message || '搜索出错';
+      }
+    }
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

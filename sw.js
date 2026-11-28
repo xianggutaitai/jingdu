@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-v24';
+const SHELL_CACHE = 'jingdu-shell-v25';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -14,23 +14,23 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './web/style.css?v=24',
+  './web/style.css?v=25',
   './web/share-card.css',
   './web/t2s-map.json',
   './web/icon-180.png',
   './web/icon-512.png',
-  './web/cloud.js?v=18',
+  './web/cloud.js?v=25',
   './web/share-card.js',
   './web/editor.js',
   './web/image-editor.js',
-  './web/notes-sync.js?v=16',
+  './web/notes-sync.js?v=25',
   './web/reading-preferences.js?v=12',
-  './web/search.js',
+  './web/search.js?v=25',
   './web/backups.js',
   './web/navigation.js',
   './web/import-preview.js',
   './web/app.js?v=23',
-  './web/tts.js?v=18',
+  './web/tts.js?v=25',
   './web/mobile-import.js?v=10',
   './web/mobile-ux.js?v=19'
 ];
@@ -103,6 +103,11 @@ async function serveBookMedia(pathname) {
   try { bid = decodeURIComponent(m[1]); } catch { bid = m[1]; }
   const tail = m[2];
 
+  const mediaSecurityHeaders = {
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; sandbox"
+  };
+
   if (tail === 'cover') {
     const cov = await idbGet('covers', bid).catch(() => null)
       || await idbGet('assets', bid + '/cover').catch(() => null);
@@ -111,7 +116,8 @@ async function serveBookMedia(pathname) {
         status: 200,
         headers: {
           'Content-Type': cov.mime || 'image/webp',
-          'Cache-Control': 'public, max-age=86400'
+          'Cache-Control': 'public, max-age=86400',
+          ...mediaSecurityHeaders
         }
       });
     }
@@ -130,7 +136,8 @@ async function serveBookMedia(pathname) {
         status: 200,
         headers: {
           'Content-Type': rec.mime || 'application/octet-stream',
-          'Cache-Control': 'public, max-age=604800'
+          'Cache-Control': 'public, max-age=604800',
+          ...mediaSecurityHeaders
         }
       });
     }

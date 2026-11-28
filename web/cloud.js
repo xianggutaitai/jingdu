@@ -1253,6 +1253,8 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     }
   }
 
+  const inflightBookDownloads = new Map();
+
   async function ensureBookDownloadedOnDevice(bid, showModalProgress = true) {
     await ensureLocalStateLoaded();
     const meta = (cloudRuntime.state.books || []).find(b => b.id === bid);
@@ -1267,40 +1269,50 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       if (cached) return cached;
       throw new Error('云端尚未同步这本书，请先在电脑端静读完成上传');
     }
-
-    const dlAc = new AbortController();
-    if (showModalProgress && typeof modal === 'function') {
-      modal('正在缓存整书到手机', `
-        <p style="margin-top:0">首次打开《<b>${esc(meta.title)}</b>》，正在下载离线包：</p>
-        <div class="cloud-prog-bar"><i id="dlBookBar" style="width:2%"></i></div>
-        <p class="muted" id="dlBookStat" style="font-size:.88em;margin-bottom:0">连接云盘中（共 ${fmtMB(meta.bundleSize)}）…</p>
-        <p class="muted" style="font-size:.82em;margin:.45em 0 .9em">下载一次永久离线缓存在手机本机，断网也能秒开与划线。</p>
-        <div style="text-align:right"><button type="button" class="btn tiny ghost" id="dlCancelBtn">取消返回</button></div>
-      `);
-      const cancelBtn = document.getElementById('dlCancelBtn');
-      if (cancelBtn) cancelBtn.onclick = () => { dlAc.abort(); closeModal(); };
+    if (inflightBookDownloads.has(bid)) {
+      return inflightBookDownloads.get(bid);
     }
 
-    try {
-      const buf = await driveDownloadBinary(meta.bundleFileId, meta.bundleSize, (loaded, total) => {
-        const bar = document.getElementById('dlBookBar');
+    const dlPromise = (async () => {
+      const dlAc = new AbortController();
+      if (showModalProgress && typeof modal === 'function') {
+        modal('正在缓存整书到手机', `
+          <p style="margin-top:0">首次打开《<b>${esc(meta.title)}</b>》，正在下载离线包：</p>
+          <div class="cloud-prog-bar"><i id="dlBookBar" style="width:2%"></i></div>
+          <p class="muted" id="dlBookStat" style="font-size:.88em;margin-bottom:0">连接云盘中（共 ${fmtMB(meta.bundleSize)}）…</p>
+          <p class="muted" style="font-size:.82em;margin:.45em 0 .9em">下载一次永久离线缓存在手机本机，断网也能秒开与划线。</p>
+          <div style="text-align:right"><button type="button" class="btn tiny ghost" id="dlCancelBtn">取消返回</button></div>
+        `);
+        const cancelBtn = document.getElementById('dlCancelBtn');
+        if (cancelBtn) cancelBtn.onclick = () => { dlAc.abort(); closeModal(); };
+      }
+
+      try {
+        const buf = await driveDownloadBinary(meta.bundleFileId, meta.bundleSize, (loaded, total) => {
+          const bar = document.getElementById('dlBookBar');
+          const stat = document.getElementById('dlBookStat');
+          const tot = total || meta.bundleSize || 1;
+          const pct = Math.min(99, Math.max(3, Math.round(loaded / tot * 100)));
+          if (bar) bar.style.width = pct + '%';
+          if (stat) stat.textContent = `已下载 ${fmtMB(loaded)} / ${fmtMB(tot)}（${pct}%）…`;
+        }, dlAc.signal);
         const stat = document.getElementById('dlBookStat');
-        const tot = total || meta.bundleSize || 1;
-        const pct = Math.min(99, Math.max(3, Math.round(loaded / tot * 100)));
-        if (bar) bar.style.width = pct + '%';
-        if (stat) stat.textContent = `已下载 ${fmtMB(loaded)} / ${fmtMB(tot)}（${pct}%）…`;
-      }, dlAc.signal);
-      const stat = document.getElementById('dlBookStat');
-      if (stat) stat.textContent = '正在解压章节与高清插图到手机闪存…';
-      await unpackBookBundle(bid, buf, meta.bundleHash);
-      cloudRuntime.cachedBookSet.add(bid);
-      if (showModalProgress && typeof closeModal === 'function') closeModal();
-      return await idbGet('books', bid);
-    } catch (err) {
-      if (showModalProgress && typeof closeModal === 'function') closeModal();
-      if (cached) return cached;
-      throw err;
-    }
+        if (stat) stat.textContent = '正在解压章节与高清插图到手机闪存…';
+        await unpackBookBundle(bid, buf, meta.bundleHash);
+        cloudRuntime.cachedBookSet.add(bid);
+        if (showModalProgress && typeof closeModal === 'function') closeModal();
+        return await idbGet('books', bid);
+      } catch (err) {
+        if (showModalProgress && typeof closeModal === 'function') closeModal();
+        if (cached) return cached;
+        throw err;
+      } finally {
+        inflightBookDownloads.delete(bid);
+      }
+    })();
+
+    inflightBookDownloads.set(bid, dlPromise);
+    return dlPromise;
   }
 
   /* ══════════════════════ 手机独立端：全功能本地搜索（繁简互通） ══════════════════════ */

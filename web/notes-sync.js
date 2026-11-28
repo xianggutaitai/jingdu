@@ -13,11 +13,23 @@ let noteBackupWarning = '';
 function readNoteOutbox() {
   const entries = new Map(volatileNoteOutbox);
   try {
+    const badKeys = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (!key.startsWith(noteOutboxPrefix)) continue;
-      const value = JSON.parse(localStorage.getItem(key));
-      if (value?.bid && Array.isArray(value.items) && Array.isArray(value.deleted)) entries.set(key, value);
+      if (!key || !key.startsWith(noteOutboxPrefix)) continue;
+      try {
+        const value = JSON.parse(localStorage.getItem(key) || 'null');
+        if (value?.bid && Array.isArray(value.items) && Array.isArray(value.deleted)) {
+          entries.set(key, value);
+        } else {
+          badKeys.push(key);
+        }
+      } catch {
+        badKeys.push(key);
+      }
+    }
+    for (const bk of badKeys) {
+      try { localStorage.removeItem(bk); } catch { }
     }
   } catch { noteStorageFailed = true; }
   return entries;

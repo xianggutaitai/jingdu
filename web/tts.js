@@ -220,9 +220,16 @@
             db.createObjectStore(TTS_IDB_STORE, { keyPath: 'k' });
           }
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onclose = () => { ttsDbPromise = null; };
+          db.onversionchange = () => { try { db.close(); } catch { } ttsDbPromise = null; };
+          resolve(db);
+        };
         req.onerror = () => { ttsDbPromise = null; resolve(null); };
+        req.onblocked = () => { ttsDbPromise = null; resolve(null); };
       } catch {
+        ttsDbPromise = null;
         resolve(null);
       }
     });
@@ -246,7 +253,7 @@
     return 'audio/mpeg';
   }
 
-  async function idbGetAudioBlob(cacheKey) {
+  async function idbGetAudioBlob(cacheKey, retried = false) {
     const db = await openTtsCacheDB();
     if (!db) return null;
     return new Promise(resolve => {
@@ -265,13 +272,18 @@
           resolve(null);
         };
         req.onerror = () => resolve(null);
-      } catch {
+      } catch (err) {
+        if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
+          ttsDbPromise = null;
+          idbGetAudioBlob(cacheKey, true).then(resolve, () => resolve(null));
+          return;
+        }
         resolve(null);
       }
     });
   }
 
-  async function idbPutAudioBlob(cacheKey, blob) {
+  async function idbPutAudioBlob(cacheKey, blob, retried = false) {
     const db = await openTtsCacheDB();
     if (!db || !blob) return;
     try {
@@ -279,7 +291,7 @@
       const u8 = new Uint8Array(ab);
       if (!isValidAudioBytes(u8)) return;
       const mime = detectAudioMime(u8, blob.type || 'audio/mpeg');
-      await new Promise(resolve => {
+      await new Promise((resolve, reject) => {
         const tx = db.transaction(TTS_IDB_STORE, 'readwrite');
         const st = tx.objectStore(TTS_IDB_STORE);
         st.put({ k: cacheKey, ab, mime, ts: Date.now() });
@@ -292,9 +304,14 @@
           }
         };
         tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.onerror = () => reject(tx.error);
       });
-    } catch { }
+    } catch (err) {
+      if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
+        ttsDbPromise = null;
+        return idbPutAudioBlob(cacheKey, blob, true);
+      }
+    }
   }
 
   window.clearTtsAudioCache = async () => {

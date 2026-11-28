@@ -194,7 +194,10 @@ html[data-view="library"] #reader:not(.book-closing-layer){ display:none }
 .cover img{ width:100%; height:100%; object-fit:cover; display:block }
 .cover .fallback{ padding:1.1em; text-align:center; font-family:"Songti SC","STSong","Noto Serif SC",serif; font-size:.92em; line-height:1.55; color:var(--fg); opacity:.82 }
 .card h3{
-  font-size:1.15em; font-weight:600; margin:.74em 0 0; line-height:1.46;
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","Source Han Sans SC","Noto Sans SC","DengXian","STXihei","Microsoft YaHei UI",sans-serif;
+  font-size:1.12em; font-weight:380; margin:.76em 0 0; line-height:1.52;
+  letter-spacing:.024em; color:color-mix(in srgb, var(--fg) 88%, var(--muted));
+  -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
   overflow:hidden; text-overflow:ellipsis; word-break:break-word;
 }
@@ -885,7 +888,7 @@ mark.flash{ animation:flash 1.6s ease-out }
 .book-list .card .more{opacity:1;right:.4em}
 .book-list .card .pin{opacity:1;right:2.4em}
 .book-list .card .tag{display:none}
-.pin-label{font-size:.85em;color:var(--accent)}
+.pin-label{font-size:.78em;font-weight:400;letter-spacing:.02em;color:color-mix(in srgb,var(--accent) 82%,var(--muted))}
 .book-preferences{display:flex;align-items:center;justify-content:space-between;gap:.8em;margin:0 0 1.4em;padding:.85em 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .toc-row{display:flex;align-items:flex-start}
 .toc-fold,.toc-fold-space{width:1.2em;flex:0 0 1.2em;margin-top:.55em;font-size:1.1em;line-height:1.5}
@@ -1418,13 +1421,14 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     letter-spacing:.02em;
   }
 
-  /* 书名：字号放大、最多两行显示、超两行自动省略号 */
+  /* 书名：纤秀清雅细体、最多两行显示、超两行自动省略号 */
   .grid:not(.book-list) .card h3{
-    font-size:.98em; font-weight:500; line-height:1.42;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","Source Han Sans SC","Noto Sans SC","DengXian",sans-serif;
+    font-size:.97em; font-weight:380; line-height:1.46;
     margin:.68em 0 0;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
     white-space:normal; overflow:hidden; text-overflow:ellipsis; word-break:break-word;
-    letter-spacing:0; color:var(--fg);
+    letter-spacing:.02em; color:color-mix(in srgb, var(--fg) 90%, var(--muted));
   }
   /* 微信读书式本机已缓存微标：书名前不起眼的小浅灰圆圈内含小勾（纯行内流，完美兼容两行省略截断） */
   .card h3 .cached-mark{
