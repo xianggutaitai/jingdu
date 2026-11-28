@@ -352,7 +352,7 @@
     document.addEventListener('touchend', e => {
       if (!e.changedTouches || e.changedTouches.length !== 1 || inLightbox(e.target)) return;
       if (H.dataset.view === 'reader') return; // 阅读页已在翻页手势中精细处理
-      const hitCtrl = e.target?.closest?.('a, button, input, select, textarea, label, .card');
+      const hitCtrl = e.target?.closest?.('a, button, input, select, textarea, label, .card, #ttsMiniBar, #ttsPlayerPage, #ttsPop');
       const now = Date.now();
       if (!hitCtrl && now - lastGlobalTapAt < 340 && e.cancelable) {
         e.preventDefault();
@@ -412,6 +412,7 @@
       if (H.dataset.view !== 'reader') return;
       if (paragraphEditMode || paragraphEditorOpen() || shareCardOpen()) return;
       if (!$('#modal').hidden || !$('#lightbox').hidden || $('#footnotePreview')?.open) return;
+      if (!$('#ttsPlayerPage')?.hidden || !$('#ttsPop')?.hidden) return;
 
       const t = e.changedTouches[0];
       const dx = t.clientX - start.x;
@@ -433,7 +434,7 @@
       if (start.hadSel || nowSel) return;
 
       const hitInteractive = start.target?.closest?.(
-        'a, button, input, select, textarea, label, mark.hl, img, table, pre, #topbar, #mobileBar, #ttsBar, #statusbar, .backjump, .cloud-jump-bar, .drawer'
+        'a, button, input, select, textarea, label, mark.hl, img, table, pre, #topbar, #mobileBar, #ttsMiniBar, #ttsPlayerPage, #ttsPop, #ttsBar, #statusbar, .backjump, .cloud-jump-bar, .drawer'
       );
       if (hitInteractive) return;
 

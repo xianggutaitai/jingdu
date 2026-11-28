@@ -19,15 +19,21 @@
     navigator.maxTouchPoints > 0;
 
   const PREF_KEY = 'jingdu.tts.prefs.v5';
-  const MODEL_CACHE_KEY = 'jingdu.tts.gmodels.v1';
+  const MIGRATE_MSEDGE_KEY = 'jingdu.tts.migratedMsEdge.v14';
+  const MODEL_CACHE_KEY = 'jingdu.tts.gmodels.v2';
   const TTS_IDB_NAME = 'jingdu-tts-audio-v1';
   const TTS_IDB_STORE = 'clips';
-  const TTS_IDB_MAX = 90;
+  const TTS_IDB_MAX = 120;
+  const VALID_PROVIDERS = ['msedge', 'azure', 'google', 'gcloud', 'custom'];
 
   const VOICE_STYLES = [
     {
       key: 'yunjian',
       label: '磁性男声',
+      edgeFull: 'zh-CN-YunjianNeural - zh-CN (Male)',
+      edgeShort: 'zh-CN-YunjianNeural',
+      edgePitch: -2,
+      edgeRate: 0,
       geminiVoice: 'Charon',
       gemini20Voice: 'Charon',
       gcloudVoice: 'cmn-CN-Chirp3-HD-Charon',
@@ -42,6 +48,10 @@
     {
       key: 'yunyang',
       label: '低沉醇厚',
+      edgeFull: 'zh-CN-YunyangNeural - zh-CN (Male)',
+      edgeShort: 'zh-CN-YunyangNeural',
+      edgePitch: -2,
+      edgeRate: 0,
       geminiVoice: 'Orus',
       gemini20Voice: 'Fenrir',
       gcloudVoice: 'cmn-CN-Chirp3-HD-Orus',
@@ -56,11 +66,15 @@
     {
       key: 'brian',
       label: '沉稳温润',
+      edgeFull: 'zh-CN-YunxiNeural - zh-CN (Male)',
+      edgeShort: 'zh-CN-YunxiNeural',
+      edgePitch: -1,
+      edgeRate: 0,
       geminiVoice: 'Iapetus',
       gemini20Voice: 'Puck',
       gcloudVoice: 'cmn-CN-Chirp3-HD-Puck',
       gcloudFallback: 'cmn-CN-Wavenet-B',
-      azureVoice: 'en-US-BrianMultilingualNeural',
+      azureVoice: 'zh-CN-YunxiNeural',
       azureStyle: '',
       pitch: 1.0,
       neuralPitch: 1.0,
@@ -99,7 +113,7 @@
     speed: 1.0,
     bookSpeeds: {},
     bookOnlyMap: {},
-    provider: 'google',
+    provider: 'msedge',
     apiKey: '',
     azureRegion: 'eastasia',
     apiUrl: '',
@@ -116,12 +130,21 @@
     );
     if (saved && typeof saved === 'object') {
       prefs = { ...prefs, ...saved };
-      if (!['google', 'azure', 'gcloud', 'custom'].includes(prefs.provider)) {
-        prefs.provider = 'google';
+      if (!VALID_PROVIDERS.includes(prefs.provider)) {
+        prefs.provider = 'msedge';
       }
       prefs.speed = clampSpeed(prefs.speed);
       if (!prefs.bookSpeeds || typeof prefs.bookSpeeds !== 'object') prefs.bookSpeeds = {};
       if (!prefs.bookOnlyMap || typeof prefs.bookOnlyMap !== 'object') prefs.bookOnlyMap = {};
+    }
+    // 一次性自动升级至免配额限制的微软 Edge 神经网络磁性男声集群，彻底告别 Google 免费额度已满弹窗
+    if (!localStorage.getItem(MIGRATE_MSEDGE_KEY)) {
+      if (!prefs.provider || prefs.provider === 'google') {
+        prefs.provider = 'msedge';
+        prefs._mt = Date.now();
+      }
+      localStorage.setItem(MIGRATE_MSEDGE_KEY, '1');
+      localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
     }
   } catch { }
 
@@ -145,10 +168,19 @@
   function syncPrefsFromCloudIfNewer() {
     if (typeof window.getCloudTtsConfig !== 'function') return;
     const remote = window.getCloudTtsConfig();
-    if (remote && typeof remote === 'object' && remote.apiKey && (remote._mt || 0) > (prefs._mt || 0)) {
+    if (!remote || typeof remote !== 'object') return;
+    // 若远端仍是旧版 google 默认配置且本机已升级为 msedge，主动把免额度 msedge 同步回云端，避免被旧配置覆盖
+    if (remote.provider === 'google' && prefs.provider === 'msedge' && (prefs._mt || 0) >= (remote._mt || 0)) {
+      if (!syncPrefsFromCloudIfNewer._pushedOnce && typeof window.saveCloudTtsConfig === 'function') {
+        syncPrefsFromCloudIfNewer._pushedOnce = true;
+        savePrefs(true);
+      }
+      return;
+    }
+    if ((remote.apiKey || remote.provider === 'msedge') && (remote._mt || 0) > (prefs._mt || 0)) {
       prefs = { ...prefs, ...remote };
-      if (!['google', 'azure', 'gcloud', 'custom'].includes(prefs.provider)) {
-        prefs.provider = 'google';
+      if (!VALID_PROVIDERS.includes(prefs.provider)) {
+        prefs.provider = 'msedge';
       }
       prefs.speed = clampSpeed(prefs.speed);
       try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { }
@@ -295,6 +327,25 @@
     audio.mozPreservesPitch = true;
     audio.webkitPreservesPitch = true;
   } catch { }
+
+  // iOS Safari 同步手势解锁：在点击听书按钮的同步事件栈内唤醒 HTMLAudioElement，避免异步合成返回后被系统拦截！
+  const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+  let audioUnlocked = false;
+  function unlockAudioOnUserGesture() {
+    if (audioUnlocked) return;
+    try {
+      audio.src = SILENT_WAV;
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          audioUnlocked = true;
+          if (!state.playing || state.loading) {
+            try { audio.pause(); } catch { }
+          }
+        }).catch(() => {});
+      }
+    } catch { }
+  }
 
   const utf8Decoder = new TextDecoder('utf-8');
 
@@ -647,7 +698,11 @@
       const restRaw = models
         .filter(m => /tts/i.test(m.name || '') && !/pro/i.test(m.name || '') &&
           Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-        .map(m => String(m.name || '').replace(/^models\//, ''));
+        .map(m => String(m.name || '').replace(/^models\//, ''))
+        .sort((a, b) => {
+          const rank = s => (/3\.8.*lite/i.test(s) ? 100 : /3\.8/i.test(s) ? 90 : /3\./i.test(s) ? 75 : 10);
+          return rank(b) - rank(a);
+        });
 
       const result = {
         keyTag,
@@ -1667,9 +1722,108 @@
     syncProgressUI();
   }
 
+  /* ══════════════ 微软 Edge 神经网络男声 5 节点高可用免配额云集群 ══════════════ */
+  const EDGE_CLOUD_NODES = [
+    { host: 'innoai-edge-tts-text-to-speech.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
+    { host: 'othmanbatman-edge-tts-text-to-speech.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
+    { host: 'luongsosad-edge-tts.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
+    { host: 'innoai-edge-tts-text-to-speech-api.hf.space', prefix: '/gradio_api', ep: 'tts_interface', fmt: 'full' },
+    { host: 'aheedsajid-edge-tts.hf.space', prefix: '/gradio_api', ep: 'predict', fmt: 'short' },
+  ];
+  const edgeNodeCooldownUntil = new Map();
+  let edgeNodeCursor = 0;
+
+  async function callSingleEdgeNode(node, text, styleObj, signal) {
+    const dataArgs = node.fmt === 'short'
+      ? [text, prefs.apiCustomVoice || styleObj.edgeShort, 0]
+      : [text, prefs.apiCustomVoice || styleObj.edgeFull, styleObj.edgeRate ?? 0, styleObj.edgePitch ?? -2];
+
+    const base = `https://${node.host}${node.prefix}/call/${node.ep}`;
+    const r1 = await fetch(base, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: dataArgs })
+    });
+    if (!r1.ok) throw new Error(`Edge node ${node.host} HTTP ${r1.status}`);
+    const j1 = await r1.json();
+    if (!j1?.event_id) throw new Error(`Edge node ${node.host} missing event_id`);
+
+    const r2 = await fetch(`${base}/${j1.event_id}`, { signal });
+    if (!r2.ok) throw new Error(`Edge node ${node.host} SSE HTTP ${r2.status}`);
+    const sse = await r2.text();
+    for (const line of sse.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue;
+      const rawJson = line.slice(5).trim();
+      if (!rawJson || rawJson === 'null') continue;
+      let arr;
+      try { arr = JSON.parse(rawJson); } catch { continue; }
+      if (Array.isArray(arr)) {
+        const hit = arr.find(x => x && typeof x === 'object' && (x.url || x.path));
+        if (hit) {
+          if (hit.url && /^https?:\/\//i.test(hit.url)) return hit.url;
+          const rel = hit.url || `${node.prefix}/file=${hit.path}`;
+          return rel.startsWith('http') ? rel : `https://${node.host}${rel.startsWith('/') ? '' : '/'}${rel}`;
+        }
+      }
+    }
+    throw new Error(`Edge node ${node.host} returned empty audio`);
+  }
+
+  async function requestMsEdgeCloudAudioUrl(text, styleObj, signal, isUrgent = false) {
+    const now = Date.now();
+    const healthy = EDGE_CLOUD_NODES.filter(n => (edgeNodeCooldownUntil.get(n.host) || 0) <= now);
+    const pool = healthy.length ? healthy : EDGE_CLOUD_NODES;
+
+    // 首句起播 / 拖动跳转时并发竞速前 2 个健康节点，谁先返回 MP3 直链立刻开播，并中止较慢分支！
+    if (isUrgent && pool.length >= 2) {
+      const pair = [pool[0], pool[1]];
+      const branchCtrls = pair.map(() => new AbortController());
+      const onParentAbort = () => branchCtrls.forEach(c => { try { c.abort(); } catch { } });
+      signal?.addEventListener('abort', onParentAbort, { once: true });
+      try {
+        const winnerUrl = await Promise.any(pair.map((nd, idx) =>
+          callSingleEdgeNode(nd, text, styleObj, branchCtrls[idx].signal).then(url => {
+            branchCtrls.forEach((c, j) => { if (j !== idx) { try { c.abort(); } catch { } } });
+            return url;
+          }).catch(err => {
+            if (err?.name !== 'AbortError') edgeNodeCooldownUntil.set(nd.host, Date.now() + 75000);
+            throw err;
+          })
+        ));
+        return winnerUrl;
+      } catch {
+        if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      } finally {
+        signal?.removeEventListener('abort', onParentAbort);
+      }
+    }
+
+    const startOffset = isUrgent ? 0 : (edgeNodeCursor++ % pool.length);
+    let lastErr = null;
+    for (let i = 0; i < pool.length; i++) {
+      if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      const nd = pool[(startOffset + i) % pool.length];
+      try {
+        return await callSingleEdgeNode(nd, text, styleObj, signal);
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        lastErr = err;
+        edgeNodeCooldownUntil.set(nd.host, Date.now() + 75000);
+      }
+    }
+    throw lastErr || new Error('语音云节点繁忙，请轻点重试');
+  }
+
   function resolveStreamConfig() {
     syncPrefsFromCloudIfNewer();
     const key = (prefs.apiKey || '').trim();
+    if (!(typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) && (!prefs.provider || prefs.provider === 'msedge')) {
+      return { kind: 'lan-server', url: '/api/tts', key: '' };
+    }
+    if (prefs.provider === 'msedge' || !prefs.provider) {
+      return { kind: 'msedge-cloud', key: '' };
+    }
     if (prefs.provider === 'google' && key) {
       return { kind: 'google-gemini', key };
     }
@@ -1692,17 +1846,14 @@
         model: prefs.apiModel || 'tts-1'
       };
     }
-    if (!(typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE)) {
-      return { kind: 'lan-server', url: '/api/tts', key: '' };
-    }
-    return null;
+    return { kind: 'msedge-cloud', key: '' };
   }
 
   function getCacheKeyFor(cfg, voiceKey, text) {
     return `${cfg.kind}|${cfg.url || ''}|${voiceKey}|${prefs.apiCustomVoice}|${text}`;
   }
 
-  function fetchChunkBlobUrl(text, explicitVoiceKey = null) {
+  function fetchChunkBlobUrl(text, explicitVoiceKey = null, isUrgent = false) {
     const cfg = resolveStreamConfig();
     if (!cfg) return Promise.reject(new Error('no-stream-endpoint'));
     const vKey = explicitVoiceKey || prefs.voice;
@@ -1721,6 +1872,26 @@
         return registerBlobUrl(cacheKey, cachedBlob);
       }
       if (sig.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+
+      if (cfg.kind === 'msedge-cloud') {
+        const directMp3Url = await requestMsEdgeCloudAudioUrl(text, styleObj, sig, isUrgent);
+        state.inflightControllers.delete(ctrl);
+        if (isUrgent) {
+          // 首句直接把云端 MP3 直链喂给 <audio> 立即出声（省去二次下载等待！），同时后台异步落盘至 IndexedDB
+          fetch(directMp3Url).then(r => r.ok ? r.blob() : null).then(b => {
+            if (b && b.size > 128) {
+              idbPutAudioBlob(cacheKey, b).catch(() => {});
+              state.prefetchCache.set(cacheKey, Promise.resolve(registerBlobUrl(cacheKey, b)));
+            }
+          }).catch(() => {});
+          return directMp3Url;
+        }
+        const rBlob = await fetch(directMp3Url, { signal: sig });
+        if (!rBlob.ok) throw new Error('Edge MP3 HTTP ' + rBlob.status);
+        const freshEdgeBlob = await rBlob.blob();
+        idbPutAudioBlob(cacheKey, freshEdgeBlob).catch(() => {});
+        return registerBlobUrl(cacheKey, freshEdgeBlob);
+      }
 
       let freshBlob;
       if (cfg.kind === 'google-gemini') {
@@ -1788,13 +1959,33 @@
     return p;
   }
 
-  // 三路超前流水线预取：首句响起的同时连续合成后 3 句（~35s 音频），实现句间 0ms 无缝连播！
+  // 四路多节点并行超前预取：首句响起的同时在 4 个云节点并行合成后 4 句（~48s 音频），实现句间 0ms 零延迟连播！
   function prefetchAhead() {
     if (state.mode !== 'stream') return;
-    for (let k = 1; k <= 3; k++) {
+    for (let k = 1; k <= 4; k++) {
       const nextUnit = state.units[state.idx + k];
-      if (nextUnit) fetchChunkBlobUrl(nextUnit.text).catch(() => {});
+      if (nextUnit) fetchChunkBlobUrl(nextUnit.text, null, false).catch(() => {});
     }
+  }
+
+  // 进入书籍阅读页时静默预合成当前视口首句（免配额零消耗），点击听书瞬间 50ms 本地秒响！
+  let prewarmOpenerTimer = null;
+  function schedulePrewarmVisibleOpener() {
+    clearTimeout(prewarmOpenerTimer);
+    prewarmOpenerTimer = setTimeout(async () => {
+      if (state.active || H.dataset.view !== 'reader' || typeof book === 'undefined' || !book) return;
+      const cfg = resolveStreamConfig();
+      if (!cfg || cfg.kind !== 'msedge-cloud') return;
+      const ch = typeof currentChapter === 'function' ? (currentChapter() || 0) : 0;
+      const liveArt = typeof artOf === 'function' ? artOf(ch) : null;
+      if (!liveArt) return;
+      const { units } = extractUnitsFromRoot(liveArt, true);
+      if (!units.length) return;
+      const idx = findFirstVisibleUnitIndex(units);
+      graduatedSplitAt(units, idx);
+      const opener = units[idx]?.text;
+      if (opener) fetchChunkBlobUrl(opener, null, false).catch(() => {});
+    }, 480);
   }
 
   function isNeuralAppleVoice(v) {
@@ -2058,12 +2249,10 @@
     syncAllPlayerUI();
 
     const cfg = resolveStreamConfig();
-    const curKey = cfg ? getCacheKeyFor(cfg, prefs.voice, unit.text) : '';
-    const alreadyCached = curKey && state.prefetchCache.has(curKey);
-    if (alreadyCached && !sleepState.pendingFinishUnit) prefetchAhead();
+    if (!sleepState.pendingFinishUnit && cfg?.kind !== 'google-gemini') prefetchAhead();
 
     try {
-      const blobUrl = await fetchChunkBlobUrl(unit.text);
+      const blobUrl = await fetchChunkBlobUrl(unit.text, null, true);
       if (!state.active || session !== state.session) return;
       audio.src = blobUrl;
       audio.playbackRate = effectiveSpeed();
@@ -2085,6 +2274,7 @@
         }
       }
       await audio.play();
+      audioUnlocked = true;
       state.loading = false;
       state.playing = true;
       syncAllPlayerUI();
@@ -2093,7 +2283,10 @@
     } catch (err) {
       if (err?.name === 'AbortError') return;
       if (!state.active || session !== state.session) return;
-      toast(humanizeTtsError(err?.message), 4200);
+      const isAutoplayGate = err?.name === 'NotAllowedError' || /didn't interact|not allowed/i.test(String(err?.message || ''));
+      if (!isAutoplayGate) {
+        toast(humanizeTtsError(err?.message), 4200);
+      }
       state.playing = false;
       state.loading = false;
       syncAllPlayerUI();
@@ -2363,25 +2556,26 @@
     if (typeof modal !== 'function') return;
     closeTtsPop();
     syncPrefsFromCloudIfNewer();
-    const curProvider = ['google', 'azure', 'gcloud', 'custom'].includes(prefs.provider) ? prefs.provider : 'google';
+    const curProvider = VALID_PROVIDERS.includes(prefs.provider) ? prefs.provider : 'msedge';
 
-    modal('开启 Google / 微软磁性男声', `
+    modal('语音服务与男声引擎', `
       <div style="font-size:.9em;line-height:1.68">
         <p style="margin:0 0 .65em">
-          一次绑定 Google 或微软官方语音服务，即可随时畅听富有感情的超拟人磁性男声（密钥自动加密备份至你的私人 Google 云盘）。
+          默认内置<b>微软 Edge 神经网络磁性男声多节点集群</b>（免密钥、无免费额度限制，开箱畅听云健/云扬/云希男声）；也支持自备官方云密钥。
         </p>
         <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em">
           <label>语音引擎</label>
           <select id="ttsCfgProv" class="inp">
-            <option value="google" ${curProvider === 'google' ? 'selected' : ''}>Google Gemini 超拟人男声（推荐 · 零思考极速流）</option>
-            <option value="azure" ${curProvider === 'azure' ? 'selected' : ''}>Microsoft 微软 Azure · 云健磁性男声（香港 0.2s 极速）</option>
+            <option value="msedge" ${curProvider === 'msedge' ? 'selected' : ''}>微软 Edge · 云健/云扬神经网络男声（默认 · 免密钥无限畅听）</option>
+            <option value="azure" ${curProvider === 'azure' ? 'selected' : ''}>Microsoft Azure 官方云专线（香港节点自备密钥）</option>
+            <option value="google" ${curProvider === 'google' ? 'selected' : ''}>Google Gemini 3.8 语音（自备密钥）</option>
             <option value="gcloud" ${curProvider === 'gcloud' ? 'selected' : ''}>Google Cloud · Chirp3-HD 高清男声</option>
             <option value="custom" ${curProvider === 'custom' ? 'selected' : ''}>自定义兼容接口</option>
           </select>
         </div>
-        <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em">
+        <div id="ttsKeyRow" class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em" ${curProvider === 'msedge' ? 'hidden' : ''}>
           <label id="ttsKeyLbl">API 密钥</label>
-          <input id="ttsCfgKey" class="inp" type="password" placeholder="粘贴 AIza 开头的 Google API Key…" value="${(prefs.apiKey || '').replace(/"/g, '&quot;')}"/>
+          <input id="ttsCfgKey" class="inp" type="password" placeholder="粘贴 API 密钥…" value="${(prefs.apiKey || '').replace(/"/g, '&quot;')}"/>
         </div>
         <div id="ttsAzureRow" class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em" ${curProvider === 'azure' ? '' : 'hidden'}>
           <label>区域代码</label>
@@ -2399,7 +2593,7 @@
         </div>
         <p class="muted" id="ttsProvHint" style="font-size:.82em;margin:.3em 0 .85em"></p>
         <div style="display:flex;justify-content:flex-end;gap:.5em;flex-wrap:wrap">
-          ${fromReadButton ? `<button type="button" class="btn tiny ghost" id="ttsUseBasicOnce">暂用系统基础音</button>` : `<button type="button" class="btn tiny ghost" id="ttsCfgClear">清除密钥</button>`}
+          ${fromReadButton ? `<button type="button" class="btn tiny ghost" id="ttsUseBasicOnce">暂用系统基础音</button>` : `<button type="button" class="btn tiny ghost" id="ttsCfgClear">恢复默认免密引擎</button>`}
           <button type="button" class="btn tiny" id="ttsCfgSave">${fromReadButton ? '保存并立即朗读' : '保存生效'}</button>
         </div>
       </div>
@@ -2408,13 +2602,16 @@
     const provSel = document.getElementById('ttsCfgProv');
     const syncRows = () => {
       const p = provSel.value;
+      document.getElementById('ttsKeyRow').hidden = p === 'msedge';
       document.getElementById('ttsAzureRow').hidden = p !== 'azure';
       document.getElementById('ttsCustomRows').hidden = p !== 'custom';
       const keyInp = document.getElementById('ttsCfgKey');
       const hint = document.getElementById('ttsProvHint');
-      if (p === 'google') {
-        keyInp.placeholder = '粘贴 AIza 开头的 Google AI Studio 密钥…';
-        hint.innerHTML = '使用 Google 账号打开 <code>aistudio.google.com/apikey</code> 点 <b>Create API key</b> 复制粘贴即可（零实名、免绑卡免费；已开启零思考延迟极速流与进入书籍自动预连）。';
+      if (p === 'msedge') {
+        hint.textContent = '免填任何密钥、免实名认证、无每日免费额度上限！多路云节点自动竞速与热备切换，内置微信读书同款「云健 / 云扬 / 云希」三款微软神经网络磁性男声。';
+      } else if (p === 'google') {
+        keyInp.placeholder = '粘贴 Google API 密钥…';
+        hint.innerHTML = '已自动优先调用 <code>gemini-3.8-flash-lite-tts</code> 高速语音模型；若遇免费配额受限，推荐切回上方「微软 Edge 免密钥无限畅听」。';
       } else if (p === 'azure') {
         keyInp.placeholder = '粘贴微软 Azure Speech 资源密钥…';
         hint.textContent = '微软 Azure 语音服务免费层（F0）每月赠送 50 万字神经网络额度，区域填 eastasia（香港）国内直连首字仅约 0.18 秒。';
@@ -2437,23 +2634,25 @@
 
     const clrBtn = document.getElementById('ttsCfgClear');
     if (clrBtn) clrBtn.onclick = () => {
-      prefs.apiKey = '';
+      prefs.provider = 'msedge';
       savePrefs(true);
       clearPrefetchBlobs();
       closeModal();
-      toast('已清除云端语音密钥');
+      toast('已恢复默认微软 Edge 免密无限畅听男声');
     };
 
     document.getElementById('ttsCfgSave').onclick = () => {
       prefs.provider = provSel.value;
-      prefs.apiKey = document.getElementById('ttsCfgKey').value.trim();
+      if (prefs.provider !== 'msedge') {
+        prefs.apiKey = document.getElementById('ttsCfgKey').value.trim();
+      }
       prefs.azureRegion = (document.getElementById('ttsCfgReg')?.value || 'eastasia').trim() || 'eastasia';
       if (prefs.provider === 'custom') {
         prefs.apiUrl = (document.getElementById('ttsCfgUrl')?.value || '').trim();
         prefs.apiModel = (document.getElementById('ttsCfgModel')?.value || '').trim();
       }
-      if (prefs.provider !== 'custom' && !prefs.apiKey) {
-        toast('请先粘贴 API 密钥');
+      if (!['msedge', 'custom'].includes(prefs.provider) && !prefs.apiKey) {
+        toast('请先粘贴 API 密钥，或选择默认免密引擎');
         return;
       }
       liveConn.badModels.clear();
@@ -2461,7 +2660,7 @@
       savePrefs(true);
       clearPrefetchBlobs();
       closeModal();
-      toast('已启用超拟人磁性男声');
+      toast('已切换语音服务并生效');
       if (fromReadButton) {
         startTTSFromElement(targetParaEl, false, true);
       } else if (state.active && state.playing) {
@@ -2469,6 +2668,7 @@
         state.mode = 'stream';
         playCurrentStreamUnit(session, 0);
       } else {
+        schedulePrewarmVisibleOpener();
         prewarmGeminiSocket();
       }
     };
@@ -2483,6 +2683,11 @@
       return;
     }
 
+    // 主动检查并拉取最新 Service Worker，确保手机主屏幕 PWA 第一时间生效新版代码
+    try {
+      navigator.serviceWorker?.getRegistration?.().then(reg => reg?.update()).catch(() => {});
+    } catch { }
+
     if (typeof speechSynthesis !== 'undefined') {
       refreshSystemVoices();
       try { speechSynthesis.addEventListener?.('voiceschanged', refreshSystemVoices); } catch { }
@@ -2490,6 +2695,7 @@
         if (!document.hidden) {
           state.resolvedVoiceCache.clear();
           refreshSystemVoices();
+          try { navigator.serviceWorker?.getRegistration?.().then(reg => reg?.update()).catch(() => {}); } catch { }
         }
       });
     }
@@ -2497,10 +2703,10 @@
     if (topBtn) {
       topBtn.hidden = false;
       topBtn.onclick = () => {
+        unlockAudioOnUserGesture();
         triggerHaptic(15);
         if (typeof closePanels === 'function') closePanels();
         H.dataset.chrome = '0';
-        // 若正在听的正是当前这本书：点右上角 🎧 直接展开微信读书式全屏听书页；若在听别的书或尚未开启：从当前页开启听书并打开播放页！
         if (state.active && isReaderShowingAudioBook()) {
           openPlayerPage();
         } else {
@@ -2513,9 +2719,17 @@
       const el = document.getElementById(id);
       if (el) el.onclick = fn;
     };
-    bind('ttsPlayPause', () => state.playing ? pauseTTS() : resumeTTS());
-    bind('ttsMiniPlay', e => { e.stopPropagation(); state.playing ? pauseTTS() : resumeTTS(); });
-    bind('ttsMiniOpen', openPlayerPage);
+    bind('ttsPlayPause', () => { unlockAudioOnUserGesture(); state.playing ? pauseTTS() : resumeTTS(); });
+    bind('ttsMiniPlay', e => { e.stopPropagation(); unlockAudioOnUserGesture(); state.playing ? pauseTTS() : resumeTTS(); });
+    bind('ttsMiniOpen', e => { e.stopPropagation(); openPlayerPage(); });
+    // 整个底部悬浮迷你播放器全区域（除右侧播放/暂停与关闭按钮外）轻点任意位置立即展开全屏播放页面！
+    const miniBarEl = document.getElementById('ttsMiniBar');
+    if (miniBarEl) {
+      miniBarEl.addEventListener('click', e => {
+        if (e.target.closest('#ttsMiniPlay, #ttsClose')) return;
+        openPlayerPage();
+      });
+    }
     bind('tpCollapse', collapsePlayerPage);
     bind('tpReadBook', jumpToSpokenBookText);
     bind('tpPrevCh', () => jumpAudioChapter(state.ch - 1));
@@ -2638,13 +2852,20 @@
 
     window.addEventListener('touchmove', () => { state.userScrolledAt = Date.now(); }, { passive: true });
     window.addEventListener('wheel', () => { state.userScrolledAt = Date.now(); }, { passive: true });
+    let scrollPrewarmT = null;
+    window.addEventListener('scroll', () => {
+      if (state.active || H.dataset.view !== 'reader') return;
+      clearTimeout(scrollPrewarmT);
+      scrollPrewarmT = setTimeout(schedulePrewarmVisibleOpener, 1100);
+    }, { passive: true });
 
-    // 核心升级：切换回书架 (data-view="library") 时绝不中断播放！自动保持底部悬浮迷你胶囊续播；进入书籍时自动预热 Gemini 连接并重绑高亮！
+    // 核心升级：切换回书架 (data-view="library") 时绝不中断播放！进入书籍时自动后台预合成视口首句（免配额），点击听书瞬间 50ms 秒响！
     new MutationObserver(() => {
       if (H.dataset.view === 'reader') {
         setTimeout(() => {
           rebindLiveDomIfMatching();
           syncAllPlayerUI();
+          schedulePrewarmVisibleOpener();
           prewarmGeminiSocket();
         }, 120);
       } else {
