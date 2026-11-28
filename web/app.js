@@ -594,9 +594,13 @@ function offerImport(path, 短) {
   };
 }
 
-/* ── 跳转后能回来 ── */
+/* ── 跳转栈（隐藏屏幕浮动返回/前进胶囊，保持阅读面洁净无遮挡） ── */
 let backStack = [];
-function updateBackBtn() { $('#btnBackJump').hidden = backStack.length === 0; $('#btnForwardJump').hidden = forwardStack.length === 0; }
+function updateBackBtn() {
+  const b1 = $('#btnBackJump'), b2 = $('#btnForwardJump');
+  if (b1) b1.hidden = true;
+  if (b2) b2.hidden = true;
+}
 function pushBack() {
   if (!book) return;
   const a = currentAnchor();
