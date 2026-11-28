@@ -376,8 +376,15 @@ mark.hl{
 html[data-chrome="1"] .tts-bar{
   bottom:calc(env(safe-area-inset-bottom, 0px) + 8.6em);
 }
+/* 手机端专属听书：桌面电脑端完全隐藏听书入口与浮条，保持桌面阅读界面纯粹极简 */
 @media (min-width:761px){
-  html[data-chrome="1"] .tts-bar{ bottom:2.8em }
+  html:not([data-cloud-standalone="1"]) #btnTts,
+  html:not([data-cloud-standalone="1"]) #ttsBar{
+    display:none !important;
+  }
+}
+html:not([data-cloud-standalone="1"]) .mobile-only-btn{
+  display:none !important;
 }
 .tts-ic,.tts-main{
   display:inline-flex; align-items:center; justify-content:center;
@@ -829,9 +836,10 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
 .cover:has(.cov-img.ready) .fallback{ opacity:0; visibility:hidden }
 .cover .cov-img{
   position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
-  opacity:0; transition:opacity .22s ease; z-index:1; background:var(--card);
+  opacity:0; transition:opacity .18s ease; z-index:1; background:var(--card);
 }
 .cover .cov-img.ready{ opacity:1 }
+.cover .cov-img.instant{ opacity:1; transition:none }
 .cover .tag,.cover .tag-offline,.cover .pin,.cover .more,.cover .del,.cover .tick,.cover .warn-src{ z-index:2 }
 
 /* 桌面端默认隐藏手机专属控件 */

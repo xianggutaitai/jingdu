@@ -40,6 +40,7 @@
   <div class="lib-filter">
     <button id="btnPick" class="btn ghost tiny">选择</button>
     <select id="libraryView" class="inp tiny" aria-label="书库视图"><option value="covers">封面</option><option value="list">列表</option></select>
+    <button id="btnMobileCache" class="btn ghost tiny mobile-only-btn" type="button">清缓存</button>
     <span class="grow"></span>
     <select id="kindFilter" class="inp tiny">
       <option value="">全部格式</option>
@@ -65,7 +66,6 @@
       <div class="dz-big">拖入书籍文件（EPUB / PDF / Word / TXT / MD / MOBI），或选择导入方式</div>
       <div class="dz-row" style="margin:.75em 0">
         <button id="btnPickFiles" class="btn" type="button">选择本地文件…</button>
-        <button id="btnScanWeChat" class="btn ghost" type="button">扫描电脑微信接收文件</button>
         <input id="pathInput" class="inp wide" type="text" placeholder="或粘贴电脑文件夹路径，如 D:\书库…"/>
         <button id="btnPathImport" class="btn ghost" type="button">导入路径</button>
       </div>
@@ -192,9 +192,8 @@
       <svg viewBox="0 0 24 24"><path d="M18 6v12M6 6l8.5 6L6 18z"/></svg>
     </button>
     <span class="tts-sep"></span>
-    <button type="button" class="tts-pill" id="ttsVoiceBtn" title="切换磁性男声音色">磁性深情</button>
+    <button type="button" class="tts-pill" id="ttsVoiceBtn" title="切换磁性男声音色">磁性低沉</button>
     <button type="button" class="tts-pill" id="ttsSpeedBtn" title="切换朗读语速">1.0x</button>
-    <button type="button" class="tts-pill" id="ttsCloudPackBtn" title="在后台将本书磁性男声打包同步至 Google 云盘，供 iPhone 锁屏离线畅听">存至手机</button>
     <button type="button" class="tts-ic tts-close" id="ttsClose" title="结束听书" aria-label="结束听书">✕</button>
   </div>
 

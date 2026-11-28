@@ -1973,11 +1973,24 @@ function renderBookCard(b) {
   const kindName = { epub: 'EPUB', pdf: 'PDF', 'pdf-scan': '扫描件', docx: 'WORD',
                      txt: 'TXT', md: 'MD', html: 'HTML' }[b.kind] || (b.kind || '').toUpperCase();
   const cleanTitle = String(b.title || '').replace(/^《(.+)》$/, '$1').trim() || b.title || '';
-  const apiBookPrefix = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) ? './api/book/' : '/api/book/';
-  const cov = b.cover
-    ? `<div class="fallback">${esc(cleanTitle).slice(0, 26)}</div><img class="cov-img" src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt="" loading="lazy" decoding="async" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`
-    : `<div class="fallback">${esc(cleanTitle).slice(0, 30)}</div>`;
-  const offlineMeta = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE && b.cached)
+  const isStandalone = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE);
+  const apiBookPrefix = isStandalone ? './api/book/' : '/api/book/';
+  const instantCov = (isStandalone && b.cover && typeof window.getInstantCoverUrl === 'function')
+    ? window.getInstantCoverUrl(b.id)
+    : '';
+  let cov;
+  if (b.cover) {
+    if (instantCov) {
+      cov = `<img class="cov-img ready instant" src="${instantCov}" alt="" decoding="sync"/>`;
+    } else if (isStandalone) {
+      cov = `<div class="fallback">${esc(cleanTitle).slice(0, 26)}</div><img class="cov-img" src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=260" alt="" decoding="async" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`;
+    } else {
+      cov = `<div class="fallback">${esc(cleanTitle).slice(0, 26)}</div><img class="cov-img" src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt="" loading="lazy" decoding="async" onload="this.classList.add('ready')" onerror="this.classList.remove('ready')"/>`;
+    }
+  } else {
+    cov = `<div class="fallback">${esc(cleanTitle).slice(0, 30)}</div>`;
+  }
+  const offlineMeta = (isStandalone && b.cached)
     ? `<span class="meta-offline">已缓存</span>` : '';
   return `<div class="card${picked.has(b.id) ? ' picked' : ''}${b.pinned ? ' pinned' : ''}" data-id="${esc(b.id)}">
     <div class="cover">${cov}<span class="tag">${kindName}</span>
@@ -2314,39 +2327,10 @@ $('#btnImport').onclick = () => {
 };
 const btnPickFiles = $('#btnPickFiles');
 if (btnPickFiles) btnPickFiles.onclick = () => $('#filePicker').click();
-const btnScanWeChat = $('#btnScanWeChat');
-if (btnScanWeChat) btnScanWeChat.onclick = async () => {
-  try {
-    const r = await api('/api/wechat-files');
-    const items = r.items || [];
-    if (!items.length) {
-      return toast('未在电脑微信或下载夹发现近期收到的电子书（也可直接从微信拖入本窗口）', 4000);
-    }
-    modal('微信与下载夹最近收到的文件', `
-      <p class="muted" style="margin-top:0;font-size:.86em">勾选要导入静读的 EPUB / PDF / Word / MOBI / TXT 文件：</p>
-      <div id="wxFileList" style="max-height:48vh;overflow:auto;border-top:1px solid var(--line)">
-        ${items.map((it, idx) => `
-          <label style="display:flex;align-items:center;gap:.65em;padding:.65em .2em;border-bottom:1px solid var(--line);cursor:pointer">
-            <input type="checkbox" class="wx-pick" data-idx="${idx}" ${it.imported ? '' : 'checked'}/>
-            <div style="flex:1;min-width:0">
-              <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500">${esc(it.name)}</div>
-              <div class="muted" style="font-size:.78em">${esc(it.source)} · ${(it.size / 1048576).toFixed(1)} MB ${it.imported ? '· 已在书库' : ''}</div>
-            </div>
-          </label>
-        `).join('')}
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:.5em;margin-top:1em">
-        <button type="button" class="btn tiny ghost" onclick="closeModal()">取消</button>
-        <button type="button" class="btn tiny" id="wxImportGo">导入选中文件</button>
-      </div>
-    `);
-    $('#wxImportGo').onclick = () => {
-      const chosen = [...$$('#wxFileList .wx-pick:checked')].map(c => items[+c.dataset.idx]?.path).filter(Boolean);
-      if (!chosen.length) return toast('请至少勾选一个文件');
-      closeModal();
-      runImport({ paths: chosen, skip_existing: false }, true);
-    };
-  } catch (e) { toast(e.message, 4000); }
+const btnMobileCache = $('#btnMobileCache');
+if (btnMobileCache) btnMobileCache.onclick = () => {
+  if (typeof window.openMobileCacheModal === 'function') window.openMobileCacheModal();
+  else showCache();
 };
 const btnHideDz = $('#btnHideDropzone');
 if (btnHideDz) btnHideDz.onclick = () => { $('#dropzone').hidden = true; };
