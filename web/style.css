@@ -710,7 +710,11 @@ mark.flash{ animation:flash 1.6s ease-out }
 .hit .hc{ display:block; color:var(--muted); font-size:.82em; margin-top:.3em }
 .hit-group{ font-size:.85em; color:var(--accent); padding:1em .6em .3em; font-weight:600 }
 
-/* ══════════════ 排版面板控件 ══════════════ */
+/* ══════════════ 排版面板控件（全书库共享统一版式，隐藏旧版单书独立切换栏） ══════════════ */
+#panelType #typeScope,
+#panelType .dr-actions:has(#typeUseDefault){
+  display:none !important;
+}
 #panelType h4{ margin:1.7em 0 .5em; font-size:.82em; letter-spacing:.16em; color:var(--muted); font-weight:600 }
 #panelType h4:first-of-type{ margin-top:1.2em }
 .preset-row{ display:flex; gap:.4em; flex-wrap:wrap; margin-bottom:1em }

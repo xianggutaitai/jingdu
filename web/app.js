@@ -2375,9 +2375,25 @@ initParagraphEditor();
 initShareCard();
 (async function init() {
   try {
-    const local = JSON.parse(localStorage.getItem('jingdu.settings') || 'null');
+    const isStandalone = typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE;
     const remote = await api('/api/settings').catch(() => null);
-    S = { ...DEF, ...(remote && Object.keys(remote).length ? remote : {}), ...(local || {}) };
+    if (!isStandalone && !localStorage.getItem('jingdu.pc.unifiedTypeMigrated.v1')) {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('jingdu.book-settings.')) localStorage.removeItem(k);
+      }
+      if (remote && Object.keys(remote).length) {
+        localStorage.setItem('jingdu.settings', JSON.stringify(remote));
+      }
+      localStorage.setItem('jingdu.pc.unifiedTypeMigrated.v1', '1');
+    }
+    const local = JSON.parse(localStorage.getItem('jingdu.settings') || 'null');
+    S = isStandalone
+      ? { ...DEF, ...(remote && Object.keys(remote).length ? remote : {}), ...(local || {}) }
+      : { ...DEF, ...(local || {}), ...(remote && Object.keys(remote).length ? remote : {}) };
+    if (!isStandalone && remote && Object.keys(remote).length) {
+      try { localStorage.setItem('jingdu.settings', JSON.stringify(S)); } catch {}
+    }
 
     // 老设置是"按每行字数"那套，换算成等效的左右边距，别让版心突然变通栏
     if (S.measure !== undefined || S.width !== undefined) {

@@ -5,58 +5,50 @@ const preferenceSaves = new Map();
 let libraryViewState = {};
 const libraryBatchSize = 48;
 let libraryShownCount = libraryBatchSize;
+const PC_UNIFIED_MIGRATED_KEY = 'jingdu.pc.unifiedTypeMigrated.v1';
 
-function isMobileUnifiedTypography() {
-  return (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) || window.innerWidth <= 760;
+// 电脑端与手机端在各自设备内均实行「全书库统一版式」：任意一本书里调整排版，同设备所有书同步生效（双端之间互不污染）
+function purgeLegacyPerBookSettings() {
+  try {
+    const rm = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('jingdu.book-settings.')) rm.push(k);
+    }
+    rm.forEach(k => localStorage.removeItem(k));
+  } catch {}
 }
 
-function localBookSettings(bid) {
-  try { return JSON.parse(localStorage.getItem('jingdu.book-settings.' + bid) || 'null'); }
-  catch { return null; }
-}
-
-function applyBookSettings(preferences) {
+function applyBookSettings() {
   defaultReadingSettings ||= { ...S };
-  if (isMobileUnifiedTypography()) {
-    let globalLocal = null;
-    try { globalLocal = JSON.parse(localStorage.getItem('jingdu.settings') || 'null'); } catch {}
-    defaultReadingSettings = { ...DEF, ...defaultReadingSettings, ...(globalLocal || {}) };
-    S = { ...defaultReadingSettings };
-    typeHistory = [];
-    keepAnchor = null;
-    clearTimeout(queueRestore._t);
-    applySettings();
-    $('#typeScope').textContent = '所有书统一使用此排版';
-    return;
-  }
-  const custom = localBookSettings(book.id) || preferences?.reading;
-  S = { ...DEF, ...defaultReadingSettings, ...(custom || {}) };
+  let globalLocal = null;
+  try { globalLocal = JSON.parse(localStorage.getItem('jingdu.settings') || 'null'); } catch {}
+  defaultReadingSettings = { ...DEF, ...defaultReadingSettings, ...(globalLocal || {}) };
+  S = { ...defaultReadingSettings };
   typeHistory = [];
   keepAnchor = null;
   clearTimeout(queueRestore._t);
   applySettings();
-  $('#typeScope').textContent = custom ? '本书的排版' : '使用全局默认，调整后仅记住本书';
+  const scopeEl = $('#typeScope');
+  if (scopeEl) scopeEl.textContent = '所有书统一使用此排版';
 }
 
 function saveSettings() {
   const settings = { ...S };
-  const unifiedMobile = isMobileUnifiedTypography();
-  const bid = unifiedMobile ? null : book?.id;
   try {
-    localStorage.setItem(bid ? 'jingdu.book-settings.' + bid : 'jingdu.settings', JSON.stringify(settings));
+    localStorage.setItem('jingdu.settings', JSON.stringify(settings));
   } catch { toast('浏览器暂时无法记住排版，正在保存到书库'); }
-  if (!bid) defaultReadingSettings = settings;
-  else $('#typeScope').textContent = '本书的排版';
-  const key = bid || 'default';
+  defaultReadingSettings = settings;
+  const key = 'default';
   clearTimeout(preferenceSaves.get(key));
   preferenceSaves.set(key, setTimeout(async () => {
     preferenceSaves.delete(key);
     try {
-      await api(bid ? '/api/book/' + encodeURIComponent(bid) + '/preferences' : '/api/settings', {
-        method: 'POST', body: JSON.stringify(bid ? { reading: settings } : settings)
+      await api('/api/settings', {
+        method: 'POST', body: JSON.stringify(settings)
       });
     } catch { /* 本机设置已经保存，下次调整时会再次提交。 */ }
-  }, 400));
+  }, 320));
 }
 
 function rememberLibraryView() {
@@ -84,31 +76,12 @@ function restoreLibraryScroll() {
 }
 
 function initReadingPreferences() {
+  purgeLegacyPerBookSettings();
   defaultReadingSettings = { ...S };
-  $('#typeUseDefault').onclick = async () => {
-    if (!book) return;
-    const bid = book.id;
-    try {
-      await api('/api/book/' + encodeURIComponent(bid) + '/preferences', {
-        method: 'POST', body: JSON.stringify({ reading: null })
-      });
-      localStorage.removeItem('jingdu.book-settings.' + bid);
-      if (book?.id !== bid) return;
-      const anchor = currentAnchor();
-      applyBookSettings({});
-      if (anchor) requestAnimationFrame(() => scrollToOffset(anchor.ch, anchor.off));
-      toast('本书已恢复全局默认排版');
-    } catch (error) { toast(error.message); }
-  };
-  $('#typeMakeDefault').onclick = async () => {
-    const settings = { ...S };
-    try {
-      await api('/api/settings', { method: 'POST', body: JSON.stringify(settings) });
-      defaultReadingSettings = settings;
-      localStorage.setItem('jingdu.settings', JSON.stringify(settings));
-      toast('已设为其他书的默认排版');
-    } catch (error) { toast(error.message); }
-  };
+  const useDefBtn = $('#typeUseDefault');
+  if (useDefBtn) useDefBtn.hidden = true;
+  const makeDefBtn = $('#typeMakeDefault');
+  if (makeDefBtn) makeDefBtn.hidden = true;
   restoreLibraryControls();
   window.addEventListener('pagehide', rememberLibraryView);
 }
