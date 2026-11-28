@@ -1197,9 +1197,7 @@ html[data-touch="1"] .seltool .colors{ gap:6px }
   display:inline-block; width:6px; height:6px; border-radius:50%;
   margin-right:.38em; vertical-align:middle; background:var(--muted); opacity:.55;
 }
-.cloud-dot.ok,
-.cloud-dot.off{ display:none !important }
-.cloud-dot.err{ background:#b85244; opacity:.9 }
+.cloud-dot:not(.syncing){ display:none !important }
 .cloud-dot.syncing{
   background:var(--accent); opacity:1;
   animation:cloudPulse 1.1s ease-in-out infinite alternate;
