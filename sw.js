@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-9cc28e8bc3';
+const SHELL_CACHE = 'jingdu-shell-1ca32f18cf';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -24,12 +24,12 @@ const SHELL_ASSETS = [
   './web/editor.js',
   './web/image-editor.js',
   './web/notes-sync.js',
-  './web/reading-preferences.js?v=10',
+  './web/reading-preferences.js?v=11',
   './web/search.js',
   './web/backups.js',
   './web/navigation.js',
   './web/import-preview.js',
-  './web/app.js?v=10',
+  './web/app.js?v=11',
   './web/tts.js?v=9',
   './web/mobile-import.js?v=10',
   './web/mobile-ux.js?v=10'

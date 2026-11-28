@@ -2091,14 +2091,13 @@ function renderLibrary() {
   if (lastLibraryFilters !== null && lastLibraryFilters !== filters) libraryShownCount = libraryBatchSize;
   lastLibraryFilters = filters;
   const list = visibleBooks();
-  const cmp = {
+  const cmpMap = {
     // 最近阅读（默认）：按 max(最近阅读, 导入时间) 倒序，确保新导入的书自动排在置顶书后面最前面
     last: (a, b) => Math.max(b.last || 0, b.added || 0) - Math.max(a.last || 0, a.added || 0) || (b.added || 0) - (a.added || 0),
     added: (a, b) => (b.added || 0) - (a.added || 0),
-    title: (a, b) => (a.title || '').localeCompare(b.title || '', 'zh'),
-    progress: (a, b) => (b.progress || 0) - (a.progress || 0),
-    notes: (a, b) => (b.notes || 0) - (a.notes || 0)
-  }[$('#libSort').value];
+    title: (a, b) => (a.title || '').localeCompare(b.title || '', 'zh')
+  };
+  const cmp = cmpMap[$('#libSort').value] || cmpMap.last;
   list.sort((a,b) => Number(b.pinned) - Number(a.pinned) || (cmp ? cmp(a,b) : 0));
   libraryRenderedList = list;
 

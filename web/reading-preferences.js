@@ -72,7 +72,8 @@ function restoreLibraryControls() {
   try { libraryViewState = JSON.parse(sessionStorage.getItem('jingdu.library-view') || '{}'); } catch {}
   $('#libSearch').value = libraryViewState.query || '';
   $('#kindFilter').value = libraryViewState.kind || '';
-  $('#libSort').value = libraryViewState.sort || 'last';
+  const savedSort = libraryViewState.sort;
+  $('#libSort').value = ['last', 'added', 'title'].includes(savedSort) ? savedSort : 'last';
   libraryShownCount = Math.max(libraryBatchSize, Number(libraryViewState.loaded) || libraryBatchSize);
 }
 
