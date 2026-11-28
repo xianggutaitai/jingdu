@@ -2530,6 +2530,7 @@
     }
     state.ch = ch;
     const { units, paras } = await loadUnitsForChapter(state.bookSnap.id, ch);
+    if (!state.active || session !== state.session || !state.bookSnap) return;
     if (!units.length) {
       state.active = false;
       state.pageOpen = false;
@@ -2744,20 +2745,20 @@
         </div>
         <div id="ttsKeyRow" class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em" ${curProvider === 'msedge' ? 'hidden' : ''}>
           <label id="ttsKeyLbl">API 密钥</label>
-          <input id="ttsCfgKey" class="inp" type="password" placeholder="粘贴 API 密钥…" value="${(prefs.apiKey || '').replace(/"/g, '&quot;')}"/>
+          <input id="ttsCfgKey" class="inp" type="password" placeholder="粘贴 API 密钥…" value="${escHtml(prefs.apiKey || '')}"/>
         </div>
         <div id="ttsAzureRow" class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.5em" ${curProvider === 'azure' ? '' : 'hidden'}>
           <label>区域代码</label>
-          <input id="ttsCfgReg" class="inp" placeholder="eastasia（香港）" value="${(prefs.azureRegion || 'eastasia').replace(/"/g, '&quot;')}"/>
+          <input id="ttsCfgReg" class="inp" placeholder="eastasia（香港）" value="${escHtml(prefs.azureRegion || 'eastasia')}"/>
         </div>
         <div id="ttsCustomRows" ${curProvider === 'custom' ? '' : 'hidden'}>
           <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
             <label>接口地址</label>
-            <input id="ttsCfgUrl" class="inp" placeholder="https://.../v1/audio/speech" value="${(prefs.apiUrl || '').replace(/"/g, '&quot;')}"/>
+            <input id="ttsCfgUrl" class="inp" placeholder="https://.../v1/audio/speech" value="${escHtml(prefs.apiUrl || '')}"/>
           </div>
           <div class="ctl row" style="grid-template-columns:5.2em 1fr;margin-bottom:.45em">
             <label>模型名</label>
-            <input id="ttsCfgModel" class="inp" placeholder="tts-1" value="${(prefs.apiModel || '').replace(/"/g, '&quot;')}"/>
+            <input id="ttsCfgModel" class="inp" placeholder="tts-1" value="${escHtml(prefs.apiModel || '')}"/>
           </div>
         </div>
         <p class="muted" id="ttsProvHint" style="font-size:.82em;margin:.3em 0 .85em"></p>

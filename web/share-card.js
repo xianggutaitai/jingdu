@@ -145,7 +145,7 @@ function paintShareCard(data) {
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('这台设备无法生成图片，请换一个浏览器。');
   const W = 1080, pad = ['persona','oldmoney','zen','taleb'].includes(data.theme) ? 132 : 106, width = W - pad * 2, font = data.size;
-  const palette = SHARE_PALETTES[data.theme];
+  const palette = SHARE_PALETTES[data.theme] || SHARE_PALETTES.paper;
   const bodyFont = ['persona','oldmoney'].includes(data.theme) ? `bold ${font}px ${shareSans}` : `${font}px ${shareSerif}`;
   ctx.font = bodyFont;
   const lines = cardLines(ctx, data.text, width), leading = font * 1.85;
@@ -271,7 +271,7 @@ async function renderShareCard() {
     if (!text) throw new Error('请填入要分享的摘录。');
     if (text.length > 6000) throw new Error('摘录超过 6,000 字符，请分成几张卡片。');
     const data = { ...shareState, text, thought:$('#scThought').value.trim(), signature:$('#scSignature').value.trim(),
-      theme:$('#shareCard [aria-pressed="true"]').dataset.scTheme, format:$('#scFormat').value, size:+$('#scSize').value };
+      theme:$('#shareCard [aria-pressed="true"]')?.dataset?.scTheme || 'paper', format:$('#scFormat').value, size:+$('#scSize').value || 36 };
     if (!$('#scLocation').checked) data.location = '';
     await document.fonts.ready;
     if (generation !== shareGeneration || !shareCardOpen()) return;

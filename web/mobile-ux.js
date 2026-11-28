@@ -116,14 +116,7 @@
       const origApplyBook = window.applyBookSettings;
       window.applyBookSettings = function (preferences) {
         origApplyBook(preferences);
-        const undoBtn = document.getElementById('btnUndoType');
-    if (undoBtn) {
-      undoBtn.addEventListener('click', () => {
-        if (isNarrow()) setTimeout(() => saveMobilePad(S.padL, S.padR), 0);
-      });
-    }
-
-    if (isNarrow()) {
+        if (isNarrow()) {
           const mp = readMobilePad();
           S.padL = mp.padL;
           S.padR = mp.padR;
@@ -580,9 +573,9 @@
 
     const stLeft = document.getElementById('stChapter');
     const stRight = document.getElementById('stPct');
-    const pct = typeof pctOf === 'function' ? pctOf(a.ch, a.off) : 0;
+    const { chPct, bookPct } = computeMobileDualPct();
     if (stLeft) stLeft.textContent = '';
-    if (stRight) stRight.textContent = pct + '%';
+    if (stRight) stRight.textContent = `${chPct}% / ${bookPct}%`;
   }
 
   function initMobilePolishAndLongPress() {

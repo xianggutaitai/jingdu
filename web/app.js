@@ -1028,6 +1028,7 @@ function addNote(color, text, keepOpen) {
   notes.push({
     id, ch: pendingSel.ch, start: pendingSel.start, end: pendingSel.end,
     text: pendingSel.text, color, note: text || '', page: pendingSel.page || '',
+    stale: false,
     cr: pendingSel.cr ?? book.contentRevision ?? 0,
     ts: Date.now(), mt: Date.now()
   });
@@ -1048,7 +1049,8 @@ function openNotePop(id) {
   $('#npText').value = n.note || '';
   $$('#notePop .dot').forEach(d => d.classList.toggle('on', d.dataset.c === n.color));
   pop.hidden = false;
-  const m = doc.querySelector('mark[data-id="' + id + '"]');
+  const safeId = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(id) : String(id).replace(/["\\]/g, '\\$&');
+  const m = doc.querySelector('mark[data-id="' + safeId + '"]');
   const rect = m ? m.getBoundingClientRect() : { left: innerWidth / 2 - 100, bottom: innerHeight / 2, top: innerHeight / 2 };
   let x = rect.left + window.scrollX;
   let y = rect.bottom + window.scrollY + 8;
@@ -1124,17 +1126,28 @@ function adoptNotes(items) {
   updateBadge();
 }
 
+function canonicalNotesSig(arr) {
+  return JSON.stringify((arr || []).map(n => [
+    n.id, n.ch || 0, n.start || 0, n.end || 0, n.text || '',
+    n.note || '', n.color || 'y', !!n.mark, !!n.stale, n.mt || n.ts || 0
+  ]));
+}
+
 /* 切回这个标签页时对一次账：另一台设备上的增删在这里同步过来，
    顺便清掉本页可能已经过期的状态（气泡数对不上的根源）。 */
 async function refreshNotes() {
   if (!book || notesDirty || paragraphEditorOpen() || editReloading) return;
+  if (!$('#notePop').hidden || !$('#selTool').hidden) return;
+  const activeSel = window.getSelection?.();
+  if (activeSel && !activeSel.isCollapsed) return;
   const bid = book.id;
   try {
     const r = await api('/api/book/' + encodeURIComponent(bid) + '/notes');
-    if (!book || book.id !== bid) return;
+    if (!book || book.id !== bid || notesDirty) return;
     if (await refreshEditedReader(r.contentRevision || 0)) return;
+    if (Array.isArray(r.deleted)) tombstones = r.deleted;
     const server = r.items || [];
-    if (JSON.stringify(server) !== JSON.stringify(notes)) adoptNotes(server);
+    if (canonicalNotesSig(server) !== canonicalNotesSig(notes)) adoptNotes(server);
   } catch { }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshNotes(); });
@@ -1232,7 +1245,7 @@ function renderNotes() {
   $('#noteList').innerHTML = list.length ? list.map(n => {
     const t = book.spine[n.ch] ? book.spine[n.ch].title : '';
     const loc = n.page ? `第 ${n.page} 页` : `${pctOf(n.ch, n.start)}%`;
-    return `<div class="note-item${n.stale ? ' stale' : ''}" data-id="${n.id}" data-c="${n.color}">
+    return `<div class="note-item${n.stale ? ' stale' : ''}" data-id="${esc(n.id)}" data-c="${esc(n.color)}">
       <div class="nq">${esc(n.text.replace(/\s*\n\s*/g, ' ')).slice(0, 300)}</div>
       ${n.note ? `<div class="nn">${esc(n.note)}</div>` : ''}
       <div class="nmeta"><span>${esc(t).slice(0, 24) || '—'}</span><span>${loc}</span>${

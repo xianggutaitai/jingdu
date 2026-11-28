@@ -324,6 +324,7 @@
 
     const opfDir = dirnamePosix(opfPath);
     const opfXml = await zip.readText(opfPath);
+    if (/<!entity/i.test(opfXml.slice(0, 16384))) throw new Error('EPUB 元数据含不安全的外部实体声明，已拒绝解析');
     const opfDoc = new DOMParser().parseFromString(opfXml, 'application/xml');
     const byLocal = (root, local) => [...root.getElementsByTagName('*')].filter(e => e.localName === local);
 

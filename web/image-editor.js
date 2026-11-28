@@ -45,7 +45,8 @@ async function openImageEditor(ch, iid) {
     const chapterOnly = detail.anchor === 'chapter';
     $$('#imageInsertSide option').forEach(o=>{o.hidden=chapterOnly&&['before','after'].includes(o.value);o.disabled=o.hidden;});
     $('#imageInsertSide').value = chapterOnly ? 'end' : 'after';
-    const target = artOf(ch)?.querySelector('[data-jd-edit="'+detail.anchor+'"],[data-jd-image="'+detail.anchor+'"]');
+    const safeAnchor = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(detail.anchor) : detail.anchor;
+    const target = artOf(ch)?.querySelector('[data-jd-edit="'+safeAnchor+'"],[data-jd-image="'+safeAnchor+'"]');
     $('#imageInsertContext').textContent = chapterOnly ? '未选中具体段落，可插入本章开头或末尾。' : '已选：'+(target?.textContent?.trim().slice(0,100) || target?.getAttribute('alt') || '正文图片');
     $('#imageEditLocation').textContent = book.title+' · '+(book.spine[ch]?.title || '第 '+(ch+1)+' 节');
     fillImageVersions(detail);
@@ -111,7 +112,8 @@ async function saveImageEdit() {
   $('#imageEditor').close();
   try {
     await openBook(ed.bid,true);await goto(ed.ch,ed.anchor?.ch===ed.ch?ed.anchor.off:0);setParagraphEditMode(true);
-    const img=artOf(ed.ch)?.querySelector('[data-jd-image="'+(result.iid || ed.iid)+'"]');
+    const safeIid = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(result.iid || ed.iid) : (result.iid || ed.iid);
+    const img=artOf(ed.ch)?.querySelector('[data-jd-image="'+safeIid+'"]');
     img?.scrollIntoView({block:'center'});
     toast(result.backupWarning || (result.unchanged?'图片没有变化':'图片已保存，可在修订记录中恢复'),3500);
   } catch {toast('图片已保存，请刷新阅读页查看',4500);}
@@ -151,7 +153,8 @@ function initImageEditor() {
     const ed=imageEdit;if(!ed || ed.saving)return;
     ed.serial++;ed.loading=false;releaseImagePreview();ed.file=null;$('#imageEditFile').value='';
     const v=$('#imageEditVersion').value;ed.restore=v==='current'?null:+v;
-    imagePreview(v==='current'?ed.detail.current:v==='0'?ed.detail.original:ed.detail.history.find(x=>x.revision===+v).url);
+    const hitImgVer = ed.detail.history.find(x=>x.revision===+v);
+    imagePreview(v==='current'?ed.detail.current:v==='0'?ed.detail.original:(hitImgVer ? hitImgVer.url : ed.detail.current));
     $('#imageEditSave').disabled=v==='current';imageEditStatus('已载入所选版本，点保存后才会应用。');
   };
   $('#imageEditReload').onclick=async()=>{

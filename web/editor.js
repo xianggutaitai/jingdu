@@ -44,7 +44,8 @@ function closeParagraphEditor() {
   paragraphEdit = null;
   $('#paragraphEditor').hidden = true;
   document.body.classList.remove('editing-dialog');
-  const target = artOf(ed.ch)?.querySelector('[data-jd-edit="' + ed.pid + '"]');
+  const safePid = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(ed.pid) : ed.pid;
+  const target = artOf(ed.ch)?.querySelector('[data-jd-edit="' + safePid + '"]');
   if (target) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
   if (ed.dirty) toast('未保存的文字已留作本机草稿，再打开这一段可以取回', 3500);
 }
@@ -83,7 +84,8 @@ async function openParagraphEditor(ch, pid) {
   if (!book || paragraphEditorOpen()) return;
   const bid = book.id;
   const request = ++paragraphOpenRequest;
-  const target = artOf(ch)?.querySelector('[data-jd-edit="' + pid + '"]');
+  const safeOpenPid = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(pid) : pid;
+  const target = artOf(ch)?.querySelector('[data-jd-edit="' + safeOpenPid + '"]');
   const targetTop = target?.getBoundingClientRect().top;
   const wasEditMode = paragraphEditMode;
   clearSelTool(); closeNotePop(); window.getSelection()?.removeAllRanges();
@@ -157,7 +159,8 @@ async function saveParagraphEdit() {
   try {
     await openBook(ed.bid, true);
     await goto(ed.ch, result.start || 0);
-    const target = artOf(ed.ch)?.querySelector('[data-jd-edit="' + ed.pid + '"]');
+    const safePid = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(ed.pid) : ed.pid;
+  const target = artOf(ed.ch)?.querySelector('[data-jd-edit="' + safePid + '"]');
     if (target && Number.isFinite(ed.targetTop)) window.scrollBy(0, target.getBoundingClientRect().top - ed.targetTop);
     setParagraphEditMode(ed.wasEditMode);
     flushProgress();
@@ -225,7 +228,8 @@ function initParagraphEditor() {
     const ed = paragraphEdit, value = $('#editVersion').value;
     if (!ed) return;
     ed.restore = value === 'current' ? null : +value;
-    $('#editText').value = value === 'current' ? ed.detail.text : value === '0' ? ed.detail.original : ed.detail.history.find(v => v.revision === +value).text;
+    const hitVer = ed.detail.history.find(v => v.revision === +value);
+    $('#editText').value = value === 'current' ? ed.detail.text : value === '0' ? ed.detail.original : (hitVer ? hitVer.text : ed.detail.text);
     rememberEditDraft(); editStatus('已载入所选版本，点保存后才会应用');
   };
   $('#editPreviewButton').onclick = () => {

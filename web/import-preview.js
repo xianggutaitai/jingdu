@@ -8,7 +8,9 @@ async function previewImport(payload, offset = 0) {
     const response = await fetchT('/api/import-preview', {
       method: 'POST', body: JSON.stringify({ ...payload, offset })
     }, 600000);
-    const result = await response.json();
+    const rawText = await response.text();
+    let result = {};
+    try { result = JSON.parse(rawText); } catch { throw new Error('导入预览返回格式异常，请重试'); }
     if (!response.ok) throw new Error(result.error || '无法检查导入文件');
     if (request !== importPreviewRequest || $('#modal').hidden) return;
     $('#modalBody').innerHTML = `<p>共 ${result.total} 个文件。${payload.skip_existing !== false ? '内容完全相同的书将跳过。' : '已有的相同书籍将重新导入。'}</p><div id="importPreviewItems"></div><div id="importPreviewPages" class="list-pager"></div><button id="importPreviewStart" class="btn">开始导入</button>`;
@@ -27,6 +29,8 @@ async function previewImport(payload, offset = 0) {
     }
     $('#importPreviewStart').onclick = () => { $('#modal').hidden = true; runImport(payload, true); };
   } catch (error) {
-    if (request === importPreviewRequest) $('#modalBody').textContent = error.message;
+    if (request === importPreviewRequest) {
+      $('#modalBody').textContent = error?.name === 'AbortError' ? '检查导入文件超时，请分批选择后重试' : (error?.message || '检查失败');
+    }
   }
 }
