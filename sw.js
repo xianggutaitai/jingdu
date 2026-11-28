@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-7bb4e4ca6b';
+const SHELL_CACHE = 'jingdu-shell-ed950bfc65';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -177,10 +177,21 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // 2. 同源静态壳资源：Stale-While-Revalidate，保证离线秒开且在线自动静默热更
+  // 2. 页面导航 (index.html) 优先走网络获取最新图标与版本，离线则秒退本地缓存；其余同源静态资源走 Stale-While-Revalidate
   event.respondWith((async () => {
     const cache = await caches.open(SHELL_CACHE);
-    const cached = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+    if (req.mode === 'navigate') {
+      try {
+        const fresh = await fetch(new Request(req.url, { cache: 'no-cache' }));
+        if (fresh && fresh.ok) {
+          cache.put('./index.html', fresh.clone()).catch(() => {});
+          return fresh;
+        }
+      } catch { }
+      return (await cache.match('./index.html')) || (await cache.match('./')) || new Response('离线状态下未找到该页面', { status: 503 });
+    }
+
+    const cached = await cache.match(req);
     const netPromise = fetch(req).then(resp => {
       if (resp && resp.ok && resp.type === 'basic') {
         cache.put(req, resp.clone()).catch(() => {});
@@ -191,10 +202,6 @@ self.addEventListener('fetch', event => {
     if (cached) return cached;
     const net = await netPromise;
     if (net) return net;
-    if (req.mode === 'navigate') {
-      const indexFallback = await cache.match('./index.html') || await cache.match('./');
-      if (indexFallback) return indexFallback;
-    }
     return new Response('离线状态下未找到该资源', { status: 503 });
   })());
 });
