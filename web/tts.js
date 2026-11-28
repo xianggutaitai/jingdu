@@ -19,25 +19,28 @@
     {
       key: 'yunjian',
       label: '磁性低沉',
-      pitch: 0.86,
-      rateMul: 0.96,
-      rank: /Li-Mu|Limu|Siri.*2|Yunjian|Reed|Kangkang|Male|男/i,
+      pitch: 0.96,
+      neuralPitch: 1.0,    // 李牧/Siri 优化音质本身即为醇厚男低音，保持 1.0 原生共振峰零电音失真
+      rateMul: 0.95,
+      rank: /李牧|Li-Mu|Limu|siri_male|Siri.*2|Yunjian|Reed|Kangkang|Male|男/i,
       cloudVoice: 'FunAudioLLM/CosyVoice2-0.5B:benjamin'
     },
     {
       key: 'yunyang',
       label: '温润醇厚',
-      pitch: 0.94,
-      rateMul: 0.99,
-      rank: /Eddy|Yunyang|Yunxi|Li-Mu|Limu|Reed|Male|男/i,
+      pitch: 0.98,
+      neuralPitch: 1.0,
+      rateMul: 0.98,
+      rank: /李牧|Li-Mu|Limu|Eddy|Yunyang|Yunxi|Reed|Male|男/i,
       cloudVoice: 'FunAudioLLM/CosyVoice2-0.5B:alex'
     },
     {
       key: 'brian',
       label: '清朗儒雅',
       pitch: 1.0,
-      rateMul: 1.01,
-      rank: /Rocko|Reed|Yu-shu|WanLung|YunJhe|Li-Mu|Male|男/i,
+      neuralPitch: 1.02,
+      rateMul: 1.02,
+      rank: /Rocko|Reed|Yu-shu|WanLung|YunJhe|李牧|Li-Mu|Male|男/i,
       cloudVoice: 'FunAudioLLM/CosyVoice2-0.5B:charles'
     }
   ];
@@ -322,25 +325,41 @@
     }
   }
 
+  function isNeuralAppleVoice(v) {
+    if (!v) return false;
+    const sig = `${v.name || ''} ${v.voiceURI || ''}`;
+    return /李牧|Li-Mu|Limu|siri|Enhanced|Premium|Natural|优化|增强|高音质/i.test(sig);
+  }
+
   function pickMaleVoiceForStyle(styleObj) {
     if (state.resolvedVoiceCache.has(styleObj.key)) {
       return state.resolvedVoiceCache.get(styleObj.key);
     }
     refreshSystemVoices();
     const voices = state.cachedVoices.length ? state.cachedVoices : (typeof speechSynthesis !== 'undefined' ? (speechSynthesis.getVoices() || []) : []);
-    const zh = voices.filter(v => /^(zh|cmn)/i.test(v.lang || ''));
+    const zh = voices.filter(v => /^(zh|cmn)/i.test(v.lang || '') || /zh[-_]CN|李牧|Li-Mu/i.test(`${v.name || ''} ${v.voiceURI || ''}`));
     if (!zh.length) return voices[0] || null;
 
-    const femalePat = /Tingting|Ting-Ting|Meijia|Mei-Jia|Sin-ji|Sinji|Xiaoxiao|Xiaoyi|Huihui|Yaoyao|Flo|Grandma|Sandy|Shelley|Female|女/i;
-    const malePool = zh.filter(v => !femalePat.test(v.name));
+    const femalePat = /婷婷|Tingting|Ting-Ting|美佳|Meijia|Mei-Jia|善怡|Sin-ji|Sinji|晓晓|Xiaoxiao|Xiaoyi|Huihui|Yaoyao|Flo|Grandma|Sandy|Shelley|siri_female|Female|女/i;
+    const malePool = zh.filter(v => !femalePat.test(`${v.name || ''} ${v.voiceURI || ''}`));
     const pool = malePool.length ? malePool : zh;
 
-    const picked =
-      pool.find(v => styleObj.rank.test(v.name) && /Enhanced|Premium|Natural|Siri|优化|高音质/i.test(v.name)) ||
-      pool.find(v => styleObj.rank.test(v.name)) ||
-      pool.find(v => /Enhanced|Premium|Natural|Siri|优化|高音质/i.test(v.name)) ||
-      pool[0];
+    // 综合评分优选：优先命中用户刚下载的「李牧（优化音质 / Enhanced / Premium）」苹果原生神经网络男声！
+    const scoreVoice = v => {
+      const sig = `${v.name || ''} ${v.voiceURI || ''}`;
+      let sc = 0;
+      if (/zh[-_]?CN|cmn[-_]?Hans/i.test(v.lang || '')) sc += 25;
+      if (/李牧|Li-Mu|Limu|siri_Li-mu|siri_male/i.test(sig)) sc += 120;
+      if (/Enhanced|Premium|Natural|优化|增强|高音质/i.test(sig)) sc += 95;
+      if (/compact/i.test(v.voiceURI || '') && !/Enhanced|Premium|优化|增强/i.test(sig)) sc -= 20;
+      if (styleObj.rank.test(sig)) sc += 35;
+      if (styleObj.key === 'yunyang' && /Eddy|Yunyang/i.test(sig) && !/李牧|Li-Mu/i.test(sig)) sc += 15;
+      if (styleObj.key === 'brian' && /Reed|Rocko/i.test(sig) && !/李牧|Li-Mu/i.test(sig)) sc += 15;
+      return sc;
+    };
 
+    const sorted = [...pool].sort((a, b) => scoreVoice(b) - scoreVoice(a));
+    const picked = sorted[0] || pool[0];
     if (picked) state.resolvedVoiceCache.set(styleObj.key, picked);
     return picked;
   }
@@ -361,7 +380,9 @@
 
     const styleObj = currentVoiceStyle();
     const chosenVoice = pickMaleVoiceForStyle(styleObj);
-    const maxTarget = Math.min(state.units.length - 1, state.idx + 2); // 始终保持当前句 + 后 2 句在系统底层预合成队列中
+    const usePureNeuralPitch = isNeuralAppleVoice(chosenVoice);
+    const targetPitch = usePureNeuralPitch ? (styleObj.neuralPitch || 1.0) : styleObj.pitch;
+    const maxTarget = Math.min(state.units.length - 1, state.idx + 2);
 
     while (state.wsQueuedUpTo < maxTarget) {
       const uIdx = ++state.wsQueuedUpTo;
@@ -372,7 +393,7 @@
       if (chosenVoice) ut.voice = chosenVoice;
       ut.lang = chosenVoice?.lang || 'zh-CN';
       ut.rate = Math.max(0.68, Math.min(1.75, prefs.speed * styleObj.rateMul));
-      ut.pitch = styleObj.pitch;
+      ut.pitch = targetPitch;
 
       ut.onstart = () => {
         if (!state.active || session !== state.session) return;
@@ -800,6 +821,12 @@
     if (typeof speechSynthesis !== 'undefined') {
       refreshSystemVoices();
       try { speechSynthesis.addEventListener?.('voiceschanged', refreshSystemVoices); } catch { }
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          state.resolvedVoiceCache.clear();
+          refreshSystemVoices();
+        }
+      });
     }
 
     if (topBtn) {
@@ -809,7 +836,15 @@
         else {
           if (typeof closePanels === 'function') closePanels();
           H.dataset.chrome = '0';
+          state.resolvedVoiceCache.clear();
+          refreshSystemVoices();
           startTTSFromElement();
+          // 首次点开听书时轻提示当前命中的高音质系统男声
+          const v = pickMaleVoiceForStyle(currentVoiceStyle());
+          if (v?.name && !sessionStorage.getItem('jingdu.tts.voiceShown')) {
+            sessionStorage.setItem('jingdu.tts.voiceShown', '1');
+            toast('正在使用 · ' + v.name, 2200);
+          }
         }
       };
     }
