@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-v28-cc1b3230bc';
+const SHELL_CACHE = 'jingdu-shell-v29-fc578050de';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -15,24 +15,22 @@ const SHELL_ASSETS = [
   './index.html',
   './manifest.json',
   './web/t2s-map.json',
-  './web/icon-512.png',
   './web/icon-180.png?v=6',
-  './web/style.css?v=25',
-  './web/share-card.css',
-  './web/cloud.js?v=28',
-  './web/share-card.js?v=28',
-  './web/editor.js?v=28',
-  './web/image-editor.js?v=28',
-  './web/notes-sync.js?v=28',
+  './web/icon-512.png',
+  './web/style.css?v=29',
+  './web/share-card.css?v=29',
+  './web/boot.js?v=29',
+  './web/cloud-store.js?v=29',
+  './web/cloud.js?v=29',
+  './web/share-card.js?v=29',
+  './web/notes-sync.js?v=29',
   './web/reading-preferences.js?v=12',
-  './web/search.js?v=28',
-  './web/backups.js?v=28',
-  './web/navigation.js?v=28',
-  './web/import-preview.js?v=28',
-  './web/app.js?v=28',
-  './web/tts.js?v=28',
-  './web/mobile-import.js?v=28',
-  './web/mobile-ux.js?v=28'
+  './web/search.js?v=29',
+  './web/navigation.js?v=29',
+  './web/app.js?v=29',
+  './web/tts.js?v=29',
+  './web/mobile-import.js?v=29',
+  './web/mobile-ux.js?v=29'
 ];
 
 let dbPromise = null;
@@ -88,11 +86,26 @@ self.addEventListener('install', event => {
   );
 });
 
+const LAZY_VENDOR_ASSETS = [
+  './web/vendor/pdf.min.mjs',
+  './web/vendor/pdf.worker.min.mjs',
+];
+
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
       .then(keys => Promise.all(keys.filter(k => k !== SHELL_CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
+      .then(() => {
+        // 激活后在后台静默预热离线 PDF 解析引擎，不阻塞首屏安装，且确保飞行模式下可直接导入微信 PDF
+        caches.open(SHELL_CACHE).then(cache => {
+          for (const url of LAZY_VENDOR_ASSETS) {
+            cache.match(url).then(hit => {
+              if (!hit) fetch(url).then(r => { if (r.ok) cache.put(url, r); }).catch(() => {});
+            }).catch(() => {});
+          }
+        }).catch(() => {});
+      })
   );
 });
 

@@ -244,22 +244,24 @@ html[data-picking="1"] .card .cover{ transition:all var(--dur) }
   .card .tick{ width:2.1em; height:2.1em }
 }
 
-/* 书卡上的菜单与一键置顶 */
+/* 书卡上的菜单与左上角纯展示置顶角标（不响应点击取消置顶，防误触） */
 .card .more{
   position:absolute; top:.4em; right:2.4em; background:rgba(0,0,0,.55); color:#fff;
   width:1.7em; height:1.7em; border-radius:50%; opacity:0; transition:opacity var(--dur); line-height:1;
 }
 .card .pin{
-  position:absolute; top:.4em; right:4.4em; background:rgba(0,0,0,.55); color:#fff;
-  width:1.7em; height:1.7em; border-radius:50%; opacity:0; transition:opacity var(--dur), background var(--dur);
+  position:absolute; top:.45em; left:.45em; right:auto;
+  width:1.45em; height:1.45em; border-radius:5px;
+  background:rgba(24,22,20,.38); backdrop-filter:blur(5px); -webkit-backdrop-filter:blur(5px);
+  color:rgba(255,255,255,.92);
   display:inline-flex; align-items:center; justify-content:center; padding:0;
+  pointer-events:none !important; z-index:3;
 }
-.card .pin svg{ width:.95em; height:.95em; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; pointer-events:none }
-.card .pin.on{ background:var(--accent); color:#fff }
-.card .pin.on svg{ fill:currentColor }
-.card:hover .more,.card:hover .pin,.card .pin:focus-visible{ opacity:1 }
+.card .pin svg{ width:.82em; height:.82em; fill:currentColor; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none }
+.card.pinned .tag{ left:2.2em }
+.card:hover .more{ opacity:1 }
 .card .warn-src{ position:absolute; bottom:.4em; left:.4em; background:rgba(160,60,30,.85); color:#fff; font-size:.66em; padding:.1em .45em; border-radius:4px }
-@media (hover:none){ .card .more,.card .pin{ opacity:.9 } }
+@media (hover:none){ .card .more{ opacity:.9 } }
 
 /* 跳转返回（隐藏屏幕悬浮返回/前进按钮，避免遮挡正文） */
 .backjump{
@@ -1255,7 +1257,6 @@ html[data-cloud-standalone="1"] #btnEditText,
 html[data-cloud-standalone="1"] #btnPage,
 html[data-cloud-standalone="1"] #btnSaveSimp,
 html[data-cloud-standalone="1"] #btnBackups,
-html[data-cloud-standalone="1"] #pickDel,
 html[data-cloud-standalone="1"] #selEditParagraph,
 html[data-cloud-standalone="1"] .card .del,
 html[data-cloud-standalone="1"] .card .more{
@@ -1453,8 +1454,7 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     display:none !important;
   }
 
-  /* 置顶标志移至左上角：精巧微透毛玻璃角标，不遮挡封面首字 */
-  .grid:not(.book-list) .card .pin:not(.on){ opacity:0; pointer-events:none }
+  /* 置顶标志固定左上角：仅作纯视觉标记展示，不响应点击 */
   .grid:not(.book-list) .card .pin.on{
     left:4px; top:4px; right:auto;
     width:15px; height:15px; border-radius:4px;
@@ -1462,7 +1462,7 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);
     color:rgba(255, 255, 255, .85);
     box-shadow:0 1px 2px rgba(0,0,0,.12);
-    opacity:1;
+    opacity:1; pointer-events:none !important;
   }
   .grid:not(.book-list) .card .pin.on svg{ width:8.5px; height:8.5px }
 
@@ -1736,4 +1736,36 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     width:100%; min-height:44px; border-radius:12px; font-size:.95em;
     display:flex; align-items:center; justify-content:center;
   }
+  #bsHeaderOpen{ cursor:pointer }
+  .wx-sheet-list{
+    display:flex; flex-direction:column;
+    border-top:1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    margin:0 -.2em;
+  }
+  .wx-sheet-item{
+    display:flex; align-items:center; gap:.75em;
+    width:100%; min-height:50px; padding:.7em .6em;
+    font-size:.97em; color:var(--fg); text-align:left;
+    border-bottom:1px solid color-mix(in srgb, var(--line) 65%, transparent);
+    border-radius:0; transition:background .14s ease;
+  }
+  .wx-sheet-item:last-child{ border-bottom:0 }
+  .wx-sheet-item:active{ background:color-mix(in srgb, var(--fg) 6%, transparent) }
+  .wx-sheet-item svg{
+    width:19px; height:19px; flex:0 0 19px;
+    fill:none; stroke:currentColor; stroke-width:1.75;
+    stroke-linecap:round; stroke-linejoin:round; opacity:.85;
+  }
+  .wx-sheet-item.danger{ color:#c64338 }
+  .wx-sheet-subpanel{
+    border-top:1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    padding-top:.9em; display:flex; flex-direction:column; gap:.75em;
+  }
+  .wx-sheet-field{ display:flex; flex-direction:column; gap:.32em; font-size:.86em; color:var(--muted) }
+  .wx-sheet-field .inp{ color:var(--fg); font-size:16px }
+  .wx-sheet-subbtns{ display:flex; gap:.6em; margin-top:.25em }
+  .wx-sheet-subbtns .btn{ flex:1; min-height:44px; border-radius:11px; text-align:center }
+  .btn.danger-solid{ background:#c64338; color:#fff; border:0 }
+  .wx-sheet-del-tip{ margin:0; font-size:.94em; line-height:1.6; color:var(--fg) }
+  .wx-sheet-del-tip span{ font-size:.86em; color:var(--muted) }
 }

@@ -2196,8 +2196,8 @@ function renderBookCard(b) {
   return `<div class="card${picked.has(b.id) ? ' picked' : ''}${b.pinned ? ' pinned' : ''}" data-id="${esc(b.id)}">
     <div class="cover">${cov}<span class="tag">${esc(kindName)}</span>
       ${picking ? `<span class="tick">${picked.has(b.id) ? '✓' : ''}</span>` : `
-      <button class="pin${b.pinned ? ' on' : ''}" title="${b.pinned ? '取消置顶' : '置顶到书架最前'}" aria-label="${b.pinned ? '取消置顶' : '置顶'}"><svg viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l1 7 3 2v2H5v-2l3-2z"/></svg></button>
-      <button class="more" title="改名 / 重新关联源文件">⋯</button>
+      ${b.pinned ? `<span class="pin on" aria-label="已置顶"><svg viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l1 7 3 2v2H5v-2l3-2z"/></svg></span>` : ''}
+      <button class="more" title="改名 / 置顶 / 重新关联源文件">⋯</button>
       <button class="del" title="移到回收站">✕</button>`}
       ${b.srcOk === false ? '<span class="warn-src">源文件失联</span>' : ''}
     </div>
@@ -2265,7 +2265,6 @@ $('#grid').onclick = e => {
     refreshPickBar();
     return;
   }
-  if (e.target.closest('.pin')) { e.stopPropagation(); toggleBookPin(b); return; }
   if (e.target.classList.contains('del')) {
     e.stopPropagation();
     if (!confirm(`把《${b.title}》移到回收站？\n\n笔记会保留：以后重新导入同一本书，划线批注会自动接回来。\n回收站里 30 天后自动清理，期间随时可以恢复。`)) return;
@@ -2411,13 +2410,15 @@ async function showCache() {
   try { c = await api('/api/cache'); }
   catch (e) { return toast(e.message, 4000); }
   const rows = [
+    ['cloud', '云同步冗余包缓存', c.cloud || 0, '已同步上云后的本地临时包（清理不影响云盘与签名指纹）'],
+    ['tts', '朗读语音缓存', c.tts || 0, '本地合成的语音片段，清理后需要时自动重新合成'],
     ['pages', '扫描件原页图', c.pages, '按需渲染出来的页面图片，删了下次翻到再生成'],
     ['inbox', '收件箱里的原文件', c.inbox, '拖拽导入时留下的副本，书已经在书库里了'],
     ['exports', '简体 EPUB 导出副本', c.exports || 0, '「另存简体 EPUB」留在工作目录里的副本，需要时可再生成'],
     ['trash', '回收站', c.trash, '删掉的书（删了就真没了，笔记仍然保留）'],
     ['mem', '内存里的搜索索引', c.mem, '搜索用的正文缓存，清掉下次搜索会重读一次盘']
   ];
-  const totalBytes = c.pages + c.inbox + (c.exports || 0) + c.trash + c.mem;
+  const totalBytes = (c.cloud || 0) + (c.tts || 0) + c.pages + c.inbox + (c.exports || 0) + c.trash + c.mem;
   modal('清缓存', `<p class="muted" style="margin-top:0;font-size:.9em">这些都是可以随时重建的，<b>书和笔记不受影响</b>。</p>
     ${rows.map(([k, name, size, note]) => `
       <div style="display:flex;align-items:center;gap:.7em;padding:.7em 0;border-bottom:1px solid var(--line)">

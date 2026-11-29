@@ -9,11 +9,23 @@
 'use strict';
 
 (() => {
+  const _scriptBaseUrl = (() => {
+    try {
+      if (document.currentScript?.src) return document.currentScript.src;
+      return new URL('./web/mobile-import.js', location.href).href;
+    } catch {
+      return location.href;
+    }
+  })();
+  const LOCAL_PDFJS_URL = new URL('vendor/pdf.min.mjs', _scriptBaseUrl).href;
+  const LOCAL_PDFJS_WORKER_URL = new URL('vendor/pdf.worker.min.mjs', _scriptBaseUrl).href;
   const PDFJS_URLS = [
+    LOCAL_PDFJS_URL,
     'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs',
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs'
   ];
   const PDFJS_WORKER_URLS = [
+    LOCAL_PDFJS_WORKER_URL,
     'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs',
     'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs'
   ];
@@ -570,12 +582,29 @@
     onProgress?.('正在加载 PDF 排版引擎…');
     const pdfjs = await ensurePdfJsLoaded();
     const buf = await file.arrayBuffer();
-    const doc = await pdfjs.getDocument({
-      data: new Uint8Array(buf),
-      cMapUrl: PDFJS_CMAP_URL,
-      cMapPacked: true,
-      standardFontDataUrl: PDFJS_STD_FONT_URL
-    }).promise;
+    const u8Data = new Uint8Array(buf);
+    let doc;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      doc = await pdfjs.getDocument({
+        data: u8Data,
+        useSystemFonts: true
+      }).promise;
+    } else {
+      try {
+        doc = await pdfjs.getDocument({
+          data: u8Data.slice(0),
+          useSystemFonts: true,
+          cMapUrl: PDFJS_CMAP_URL,
+          cMapPacked: true,
+          standardFontDataUrl: PDFJS_STD_FONT_URL
+        }).promise;
+      } catch {
+        doc = await pdfjs.getDocument({
+          data: u8Data,
+          useSystemFonts: true
+        }).promise;
+      }
+    }
     const numPages = doc.numPages || 1;
     const fallbackTitle = file.name.replace(/\.[^.]+$/, '');
 

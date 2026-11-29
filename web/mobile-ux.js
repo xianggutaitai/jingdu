@@ -661,8 +661,10 @@
       if (suppressNextClick) {
         suppressNextClick = false;
         clearTimeout(suppressClickResetT);
-        e.stopPropagation();
-        e.preventDefault();
+        if (e.target?.closest?.('#grid')) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
       }
     }, true);
 
@@ -707,33 +709,73 @@
       ? `<img src="${apiBookPrefix}${encodeURIComponent(b.id)}/cover?w=360" alt=""/>`
       : esc(cleanTitle).slice(0, 14);
     const words = b.chars > 9999 ? Math.round(b.chars / 10000) + ' 万字' : (b.chars || 0) + ' 字';
-    const progTxt = b.progress > 0 ? `已读 ${b.progress}%` : '尚未开读';
+    const progTxt = b.progress > 0 ? `已读 ${b.progress}%` : '未读';
     const isStandalone = typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE;
     const isCached = typeof window.isMobileBookCached === 'function' ? window.isMobileBookCached(b.id) : !!b.cached;
 
-    modal('书籍详情与操作', `
-      <div class="book-sheet-meta">
+    modal('', `
+      <div class="book-sheet-meta" id="bsHeaderOpen" role="button" tabindex="0">
         <div class="book-sheet-cov">${covHtml}</div>
         <div class="book-sheet-info">
-          <div class="book-sheet-title">${esc(cleanTitle)}</div>
+          <div class="book-sheet-title" id="bsDisplayTitle">${esc(cleanTitle)}</div>
           ${b.author ? `<div class="book-sheet-author">${esc(b.author)}</div>` : ''}
           <div class="book-sheet-stats">
             <span>${words}</span>
             <span>${progTxt}</span>
             ${b.notes ? `<span>${b.notes} 条笔记</span>` : ''}
-            ${isStandalone && isCached ? `<span>已缓存本机</span>` : ''}
+            ${isStandalone && isCached ? `<span>已缓存</span>` : ''}
           </div>
         </div>
       </div>
-      <div class="book-sheet-actions">
-        <button type="button" class="btn" id="bsReadNow">${b.progress > 0 ? '继续阅读' : '开始阅读'}</button>
-        <button type="button" class="btn ghost" id="bsTogglePin">${b.pinned ? '取消书架置顶' : '置顶到书架最前'}</button>
+
+      <div class="wx-sheet-list" id="bsMainActions">
+        <button type="button" class="wx-sheet-item" id="bsTogglePin">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5M9 3h6l1 7 3 2v2H5v-2l3-2z"/></svg>
+          <span>${b.pinned ? '取消置顶' : '置顶'}</span>
+        </button>
+        <button type="button" class="wx-sheet-item" id="bsRenameBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3"/></svg>
+          <span>修改书名</span>
+        </button>
+        <button type="button" class="wx-sheet-item danger" id="bsDeleteBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 3.5h5M6.5 7l.9 12a1.6 1.6 0 0 0 1.6 1.5h6a1.6 1.6 0 0 0 1.6-1.5L17.5 7"/></svg>
+          <span>删除</span>
+        </button>
+      </div>
+
+      <div class="wx-sheet-subpanel" id="bsRenamePanel" hidden>
+        <label class="wx-sheet-field">
+          <span>书名</span>
+          <input type="text" class="inp" id="bsTitleInput" value="${esc(cleanTitle)}" maxlength="200"/>
+        </label>
+        <label class="wx-sheet-field">
+          <span>作者（选填）</span>
+          <input type="text" class="inp" id="bsAuthorInput" value="${esc(b.author || '')}" maxlength="100" placeholder="可留空"/>
+        </label>
+        <div class="wx-sheet-subbtns">
+          <button type="button" class="btn ghost" id="bsRenameCancel">取消</button>
+          <button type="button" class="btn" id="bsRenameSave">保存</button>
+        </div>
+      </div>
+
+      <div class="wx-sheet-subpanel" id="bsDeletePanel" hidden>
+        <p class="wx-sheet-del-tip">确定从书架删除《${esc(cleanTitle)}》？<br/><span>读书笔记与划线会完整保留${isStandalone ? '，同步后电脑端将移入回收站' : '，可在回收站恢复'}。</span></p>
+        <div class="wx-sheet-subbtns">
+          <button type="button" class="btn ghost" id="bsDeleteCancel">取消</button>
+          <button type="button" class="btn danger-solid" id="bsDeleteConfirm">确认删除</button>
+        </div>
       </div>
     `);
+    const modalHeadTitle = document.querySelector('#modal .dr-head span');
+    if (modalHeadTitle && !modalHeadTitle.textContent) modalHeadTitle.textContent = '书籍操作';
     if (typeof window.hydrateAllBookImages === 'function') window.hydrateAllBookImages();
 
-    const readBtn = document.getElementById('bsReadNow');
-    if (readBtn) readBtn.onclick = () => {
+    const mainList = document.getElementById('bsMainActions');
+    const renamePanel = document.getElementById('bsRenamePanel');
+    const deletePanel = document.getElementById('bsDeletePanel');
+
+    const headerOpen = document.getElementById('bsHeaderOpen');
+    if (headerOpen) headerOpen.onclick = () => {
       closeModal();
       openBook(b.id).catch(err => toast(err.message, 4000));
     };
@@ -745,8 +787,75 @@
       try {
         await api('/api/books/pin', { method: 'POST', body: JSON.stringify({ ids: [b.id], pinned: want }) });
         await loadLibrary();
-        toast(want ? '已置顶到书架最前' : '已取消置顶');
+        toast(want ? '已置顶' : '已取消置顶');
       } catch (err) { toast(err.message); }
+    };
+
+    const renameBtn = document.getElementById('bsRenameBtn');
+    const titleInput = document.getElementById('bsTitleInput');
+    const authorInput = document.getElementById('bsAuthorInput');
+    if (renameBtn && mainList && renamePanel) {
+      renameBtn.onclick = () => {
+        mainList.hidden = true;
+        renamePanel.hidden = false;
+        setTimeout(() => { titleInput?.focus(); titleInput?.select?.(); }, 40);
+      };
+    }
+    const renameCancel = document.getElementById('bsRenameCancel');
+    if (renameCancel) renameCancel.onclick = () => {
+      renamePanel.hidden = true;
+      mainList.hidden = false;
+    };
+    const doSaveRename = async () => {
+      const nextTitle = (titleInput?.value || '').trim();
+      const nextAuthor = (authorInput?.value || '').trim();
+      if (!nextTitle) { toast('书名不能为空'); titleInput?.focus(); return; }
+      const saveBtn = document.getElementById('bsRenameSave');
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        await api('/api/book/' + encodeURIComponent(b.id) + '/rename', {
+          method: 'POST',
+          body: JSON.stringify({ title: nextTitle, author: nextAuthor })
+        });
+        closeModal();
+        await loadLibrary();
+        toast('已修改书名');
+      } catch (err) {
+        if (saveBtn) saveBtn.disabled = false;
+        toast(err.message || '修改失败', 4000);
+      }
+    };
+    const renameSave = document.getElementById('bsRenameSave');
+    if (renameSave) renameSave.onclick = doSaveRename;
+    if (titleInput) titleInput.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doSaveRename(); } };
+
+    const delBtn = document.getElementById('bsDeleteBtn');
+    if (delBtn && mainList && deletePanel) {
+      delBtn.onclick = () => {
+        mainList.hidden = true;
+        deletePanel.hidden = false;
+      };
+    }
+    const delCancel = document.getElementById('bsDeleteCancel');
+    if (delCancel) delCancel.onclick = () => {
+      deletePanel.hidden = true;
+      mainList.hidden = false;
+    };
+    const delConfirm = document.getElementById('bsDeleteConfirm');
+    if (delConfirm) delConfirm.onclick = async () => {
+      delConfirm.disabled = true;
+      try {
+        await api('/api/book/' + encodeURIComponent(b.id), { method: 'DELETE' });
+        try {
+          if (localStorage.getItem(ACTIVE_BOOK_KEY) === b.id) localStorage.removeItem(ACTIVE_BOOK_KEY);
+        } catch { }
+        closeModal();
+        await loadLibrary();
+        toast(isStandalone ? '已从书架删除' : '已移到回收站');
+      } catch (err) {
+        delConfirm.disabled = false;
+        toast(err.message || '删除失败', 4000);
+      }
     };
   }
 
