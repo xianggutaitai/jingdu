@@ -84,7 +84,7 @@ function initSearch() {
     if (hit) {
       const position = $('#searchList').scrollTop;
       pushBack();
-      if (book?.id !== hit.dataset.b) await openBook(hit.dataset.b, true);
+      if (book?.id !== hit.dataset.b && (await openBook(hit.dataset.b, true)) === false) return;
       await goto(+hit.dataset.ch, +hit.dataset.s, +hit.dataset.l);
       $('#searchList').scrollTop = position;
       if (innerWidth >= 900) { $('#searchPanel').hidden = false; }

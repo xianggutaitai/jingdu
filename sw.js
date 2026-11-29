@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-v26-420b3e8866';
+const SHELL_CACHE = 'jingdu-shell-v27-965eae2b0d';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -14,25 +14,25 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
+  './web/t2s-map.json',
+  './web/icon-512.png',
+  './web/icon-180.png?v=6',
   './web/style.css?v=25',
   './web/share-card.css',
-  './web/t2s-map.json',
-  './web/icon-180.png',
-  './web/icon-512.png',
-  './web/cloud.js?v=25',
-  './web/share-card.js',
-  './web/editor.js?v=26',
-  './web/image-editor.js?v=26',
-  './web/notes-sync.js?v=25',
+  './web/cloud.js?v=27',
+  './web/share-card.js?v=27',
+  './web/editor.js?v=27',
+  './web/image-editor.js?v=27',
+  './web/notes-sync.js?v=27',
   './web/reading-preferences.js?v=12',
-  './web/search.js?v=25',
+  './web/search.js?v=27',
   './web/backups.js',
-  './web/navigation.js',
-  './web/import-preview.js?v=26',
-  './web/app.js?v=26',
-  './web/tts.js?v=26',
-  './web/mobile-import.js?v=26',
-  './web/mobile-ux.js?v=19'
+  './web/navigation.js?v=27',
+  './web/import-preview.js?v=27',
+  './web/app.js?v=27',
+  './web/tts.js?v=27',
+  './web/mobile-import.js?v=27',
+  './web/mobile-ux.js?v=27'
 ];
 
 let dbPromise = null;
@@ -165,15 +165,18 @@ self.addEventListener('fetch', event => {
       try {
         const form = await req.formData();
         const files = form.getAll('files');
-        const records = [];
+        const existing = (await idbGet('kv', 'pendingSharedFiles').catch(() => null)) || [];
+        const records = Array.isArray(existing) ? [...existing] : [];
         for (const f of files) {
-          if (f && typeof f.arrayBuffer === 'function') {
-            records.push({ name: f.name || 'shared.epub', type: f.type || '', blob: new Blob([await f.arrayBuffer()], { type: f.type || 'application/octet-stream' }) });
+          if (f && typeof f.size === 'number') {
+            records.push({ name: f.name || 'shared.epub', type: f.type || 'application/octet-stream', blob: f });
           }
         }
         if (records.length) await idbSet('kv', 'pendingSharedFiles', records);
-      } catch { }
-      return Response.redirect('./?shared=1', 303);
+        return Response.redirect('./?shared=1', 303);
+      } catch {
+        return Response.redirect('./?shared=err', 303);
+      }
     })());
     return;
   }
@@ -181,13 +184,14 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
 
-  // 1. 书籍封面与正文插图直接从 IndexedDB 响应
+  // 1. 书籍封面与正文插图直接从 IndexedDB 响应；其余 /api/ 接口直通不进静态壳缓存
   if (url.pathname.includes('/api/book/')) {
     event.respondWith(
       serveBookMedia(url.pathname).then(res => res || fetch(req))
     );
     return;
   }
+  if (url.pathname.includes('/api/')) return;
 
   // 2. 页面导航 (index.html) 优先走网络获取最新图标与版本，离线则秒退本地缓存；其余同源静态资源走 Stale-While-Revalidate
   event.respondWith((async () => {
@@ -195,25 +199,29 @@ self.addEventListener('fetch', event => {
     if (req.mode === 'navigate') {
       try {
         const fresh = await fetch(new Request(req.url, { cache: 'no-cache' }));
-        if (fresh && fresh.ok) {
+        if (fresh && fresh.status === 200 && !fresh.redirected && fresh.type === 'basic') {
           cache.put('./index.html', fresh.clone()).catch(() => {});
           return fresh;
         }
       } catch { }
-      return (await cache.match('./index.html')) || (await cache.match('./')) || new Response('离线状态下未找到该页面', { status: 503 });
+      return (await cache.match('./index.html')) || (await cache.match('./'))
+        || new Response('离线状态下未找到该页面', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
 
     const cached = await cache.match(req);
     const netPromise = fetch(req).then(resp => {
-      if (resp && resp.ok && resp.type === 'basic') {
-        cache.put(req, resp.clone()).catch(() => {});
+      if (resp && resp.status === 200 && resp.type === 'basic') {
+        return cache.put(req, resp.clone()).catch(() => {}).then(() => resp);
       }
       return resp;
     }).catch(() => null);
 
-    if (cached) return cached;
+    if (cached) {
+      event.waitUntil(netPromise);
+      return cached;
+    }
     const net = await netPromise;
     if (net) return net;
-    return new Response('离线状态下未找到该资源', { status: 503 });
+    return new Response('离线状态下未找到该资源', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   })());
 });

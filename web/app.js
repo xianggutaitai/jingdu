@@ -55,9 +55,6 @@ try { history.scrollRestoration = 'manual'; } catch {}
 
 // 全局异常自愈边界：防止偶发网络中断或第三方扩展异常导致恢复锁死在半途状态
 window.addEventListener('unhandledrejection', ev => {
-  if (readerRestoring && !loading) {
-    setTimeout(() => { readerRestoring = false; }, 600);
-  }
   const msg = String(ev?.reason?.message || ev?.reason || '');
   if (/AbortError|ResizeObserver/i.test(msg)) ev.preventDefault?.();
 });
@@ -132,7 +129,7 @@ const api = async (u, opt) => {
   if (!r.ok) { const error = new Error(j.error || ('HTTP ' + r.status)); error.status = r.status; throw error; }
   return j;
 };
-const esc = s => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 /* ── 繁简统一折叠 + 多词拆分（供书库、目录、本书笔记筛选共用） ── */
@@ -507,9 +504,13 @@ async function fetchChapter(ch) {
 /* 服务回来以后，把断线期间没读出来的章节补上——
    否则它们会一直停在错误提示上，除非你正好离开再回来。 */
 async function reloadFailedChapters() {
+  const bid = book?.id;
+  const epoch = chapterLoadEpoch;
+  if (!bid) return;
   for (const a of $$('#doc article.chap[data-failed]')) {
     const ch = +a.dataset.ch;
     const html = await fetchChapter(ch);
+    if (!book || book.id !== bid || epoch !== chapterLoadEpoch || !a.isConnected) return;
     if (html === CHAP_FAIL) return;
     const h0 = document.documentElement.scrollHeight;
     const y0 = window.scrollY;
@@ -566,8 +567,8 @@ function bindArticle(a, ch) {
       toast('这是个静读读不了的文件：' + 短, 4000);
     });
   });
-  // 同一章内的锚点
-  a.querySelectorAll('a[href^="#"]').forEach(el => {
+  // 同一章内的锚点（排除已绑定书内跨章跳转 data-x 的链接，避免手机端重复入栈与跳错章）
+  a.querySelectorAll('a[href^="#"]:not([data-x])').forEach(el => {
     el.addEventListener('click', ev => {
       ev.preventDefault();
       pushBack();
@@ -638,7 +639,9 @@ async function popBack() {
   // 所以先把剩下的历史存起来，开完书再放回去。
   if (a.bid && (!book || book.id !== a.bid)) {
     const keep = backStack.slice();
-    try { await openBook(a.bid, true); } catch { return toast('那本书不在书库里了', 3000); }
+    let opened = false;
+    try { opened = (await openBook(a.bid, true)) !== false; } catch { return toast('那本书不在书库里了', 3000); }
+    if (!opened) return;
     backStack = keep;
     updateBackBtn();
   }
@@ -667,15 +670,18 @@ async function renderFrom(ch) {
   doc.innerHTML = '';
   loadedSet.clear();
   firstCh = lastCh = ch;
-  const html = await fetchChapter(ch);
-  if (epoch !== chapterLoadEpoch || !book) return;
-  loading = false;
-  const a = makeArticle(ch, html);
-  doc.appendChild(a);
-  loadedSet.add(ch);
-  applyHighlights(a);
-  $('#endnote').hidden = !(ch >= book.spine.length - 1);
-  updateTocCurrent(ch);
+  try {
+    const html = await fetchChapter(ch);
+    if (epoch !== chapterLoadEpoch || !book) return;
+    const a = makeArticle(ch, html);
+    doc.appendChild(a);
+    loadedSet.add(ch);
+    applyHighlights(a);
+    $('#endnote').hidden = !(ch >= book.spine.length - 1);
+    updateTocCurrent(ch);
+  } finally {
+    if (epoch === chapterLoadEpoch) loading = false;
+  }
 }
 
 async function appendNext() {
@@ -718,9 +724,11 @@ async function prependPrev() {
 }
 
 async function goto(ch, off = 0, flashLen = 0) {
-  readerPositionEpoch++;
+  const posEpoch = ++readerPositionEpoch;
   if (!loadedSet.has(ch)) await renderFrom(ch);
+  if (posEpoch !== readerPositionEpoch || !book) return;
   await nextFrame();
+  if (posEpoch !== readerPositionEpoch || !book) return;
   scrollToOffset(ch, off);
   if (flashLen) flashRange(ch, off, off + flashLen);
   markProgressDirty();
@@ -742,6 +750,7 @@ function flashRange(ch, s, e) {
   const marks = wrapRange(a, s, e, 'flash', '');
   setTimeout(() => marks.forEach(m => {
     const parent = m.parentNode;
+    if (!parent) return;
     while (m.firstChild) parent.insertBefore(m.firstChild, m);
     m.remove(); parent.normalize();
   }), 1800);
@@ -1205,10 +1214,10 @@ const renderAllNotes = debounce(async () => {
       b.shown < b.count ? `（本书共 ${b.count} 条，只列前 ${b.shown} 条）` : ''}</span></div>` +
       items.map(n => `<div class="note-item${n.stale ? ' stale' : ''}" data-b="${esc(b.id)}"
           data-ch="${n.ch}" data-s="${n.start}" data-l="${n.end - n.start}" data-c="${esc(n.color)}">
-        <div class="nq">${esc((n.text || '').replace(/\s*\n\s*/g, ' ')).slice(0, 300)}</div>
+        <div class="nq">${esc((n.text || '').replace(/\s*\n\s*/g, ' ').slice(0, 300))}</div>
         ${n.note ? `<div class="nn">${esc(n.note)}</div>` : ''}
-        <div class="nmeta"><span>${esc(n.chTitle || '').slice(0, 24) || '—'}</span>${
-          n.page ? `<span>第 ${n.page} 页</span>` : ''}${
+        <div class="nmeta"><span>${esc((n.chTitle || '').slice(0, 24)) || '—'}</span>${
+          n.page ? `<span>第 ${esc(n.page)} 页</span>` : ''}${
           n.stale ? '<span class="badge-stale">原文已变动</span>' : ''}</div>
       </div>`).join('');
   }).join('');
@@ -1217,8 +1226,10 @@ const renderAllNotes = debounce(async () => {
   box.innerHTML = html || '<div class="empty">没有匹配的笔记</div>';
   $$('#noteList .note-item').forEach(el => el.onclick = async () => {
     const bid = el.dataset.b;
-    if (!book || book.id !== bid) { pushBack(); await openBook(bid, true); }
-    else pushBack();
+    if (!book || book.id !== bid) {
+      pushBack();
+      if ((await openBook(bid, true)) === false) return;
+    } else pushBack();
     if (el.classList.contains('stale')) {
       await goto(+el.dataset.ch, 0);
       toast('这段原文在新版里找不到了，先跳到该章开头', 3000);
@@ -1244,11 +1255,11 @@ function renderNotes() {
 
   $('#noteList').innerHTML = list.length ? list.map(n => {
     const t = book.spine[n.ch] ? book.spine[n.ch].title : '';
-    const loc = n.page ? `第 ${n.page} 页` : `${pctOf(n.ch, n.start)}%`;
+    const loc = n.page ? `第 ${esc(n.page)} 页` : `${pctOf(n.ch, n.start)}%`;
     return `<div class="note-item${n.stale ? ' stale' : ''}" data-id="${esc(n.id)}" data-c="${esc(n.color)}">
-      <div class="nq">${esc(n.text.replace(/\s*\n\s*/g, ' ')).slice(0, 300)}</div>
+      <div class="nq">${esc((n.text || '').replace(/\s*\n\s*/g, ' ').slice(0, 300))}</div>
       ${n.note ? `<div class="nn">${esc(n.note)}</div>` : ''}
-      <div class="nmeta"><span>${esc(t).slice(0, 24) || '—'}</span><span>${loc}</span>${
+      <div class="nmeta"><span>${esc(t.slice(0, 24)) || '—'}</span><span>${loc}</span>${
         n.stale ? '<span class="badge-stale">原文已变动</span>' : ''}</div>
     </div>`;
   }).join('') : '<div class="empty">还没有笔记<br><span class="muted" style="font-size:.85em">选中正文即可划线、批注</span></div>';
@@ -1369,10 +1380,10 @@ function paintMarks(box, marks, full) {
   }
   box.innerHTML = (full ? '' : '<div class="mark-head">书签 ' + marks.length + '</div>') + marks.map(n => {
     const t = book.spine[n.ch] ? book.spine[n.ch].title : '';
-    const loc = n.page ? `第 ${n.page} 页` : `${pctOf(n.ch, n.start)}%`;
-    return `<div class="mark-item" data-id="${n.id}">
-      <div class="mk-t">${esc(n.text).slice(0, 60) || '—'}</div>
-      <div class="mk-m"><span>${esc(t).slice(0, 20)}</span><span>${loc}</span>
+    const loc = n.page ? `第 ${esc(n.page)} 页` : `${pctOf(n.ch, n.start)}%`;
+    return `<div class="mark-item" data-id="${esc(n.id)}">
+      <div class="mk-t">${esc((n.text || '').slice(0, 60)) || '—'}</div>
+      <div class="mk-m"><span>${esc(t.slice(0, 20))}</span><span>${loc}</span>
         <button class="mk-x" title="删除书签">✕</button></div>
     </div>`;
   }).join('');
@@ -1647,6 +1658,9 @@ function flushProgress() {
   const url = '/api/book/' + encodeURIComponent(book.id) + '/progress';
   const body = JSON.stringify({ ch: a.ch, off: a.off, pct: pctOf(a.ch, a.off), simp: simpMode,
     cr: chapterRevisions.get(a.ch) ?? book.contentRevision ?? 0, ts });
+  if (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) {
+    try { localStorage.setItem('jingdu.fastProgress.' + book.id, body); } catch { }
+  }
   try {
     if (navigator.sendBeacon &&
         navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) return;
@@ -1823,6 +1837,7 @@ async function openBook(id, keepBack) {
     if (cardEl) cardEl.classList.add('opening-card');
     $('#library').classList.add('shelf-leaving');
   }
+  if (book && book.id !== id) flushProgress();
   persistNotes();
   rememberLibraryView();
   rememberTabProgress();
@@ -1842,7 +1857,7 @@ async function openBook(id, keepBack) {
   }
   const snapshotURL = () => '/api/book/' + encodeURIComponent(id) + (query.size ? '?'+query : '');
   const r = await api(snapshotURL());
-  if (navigation !== readerNavigation) return;
+  if (navigation !== readerNavigation) return false;
   simpMode = !!(r.simp ?? (r.book && r.book.trad && r.progress && r.progress.simp));
   book = r.book;
   applyBookSettings(r.preferences);
@@ -1881,9 +1896,10 @@ async function openBook(id, keepBack) {
   window.lastUserReadTs = p.ts || 0;
   storeTabProgress(id,{...p,cr:book.contentRevision||0,simp:simpMode});
   await renderFrom(p.ch || 0);
-  if (navigation !== readerNavigation) return;
+  if (navigation !== readerNavigation) return false;
   if (p.off) {
     await nextFrame();
+    if (navigation !== readerNavigation) return false;
     scrollToOffset(p.ch, p.off);
     // 图片和字体加载完会把内容撑高，落点会往上漂，隔一会儿再校两次。
     // 但如果这期间你已经自己滚动了，就不抢你的位置。
@@ -1891,8 +1907,14 @@ async function openBook(id, keepBack) {
     const recheck = () => {
       if (!book || book.id !== id || navigation !== readerNavigation || positionEpoch !== readerPositionEpoch) return;
       if (Math.abs(Math.round(scrollY) - mine) > 8) return;
-      scrollToOffset(p.ch, p.off);
-      mine = Math.round(scrollY);
+      const prevRest = readerRestoring;
+      readerRestoring = true;
+      try {
+        scrollToOffset(p.ch, p.off);
+        mine = Math.round(scrollY);
+      } finally {
+        readerRestoring = prevRest;
+      }
     };
     setTimeout(recheck, 350);
     setTimeout(recheck, 1200);
@@ -1904,6 +1926,7 @@ async function openBook(id, keepBack) {
   if (book.note) setTimeout(() => toast(book.note, 6000), 500);
   if (book.editWarnings?.length) setTimeout(() => toast(book.editWarnings[0] + '；点改文 → 修订记录查看', 8000), 600);
   location.hash = '#/book/' + encodeURIComponent(id);
+  return true;
   } catch (err) {
     $('#library').classList.remove('shelf-leaving');
     $$('#grid .card.opening-card').forEach(el => el.classList.remove('opening-card'));
@@ -2102,7 +2125,7 @@ function renderBookCard(b) {
     ? `<span class="cached-mark" title="已缓存" aria-label="已缓存"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.35"/><path d="M5.15 8.15l1.9 1.9 3.8-3.9"/></svg></span>`
     : '';
   return `<div class="card${picked.has(b.id) ? ' picked' : ''}${b.pinned ? ' pinned' : ''}" data-id="${esc(b.id)}">
-    <div class="cover">${cov}<span class="tag">${kindName}</span>
+    <div class="cover">${cov}<span class="tag">${esc(kindName)}</span>
       ${picking ? `<span class="tick">${picked.has(b.id) ? '✓' : ''}</span>` : `
       <button class="pin${b.pinned ? ' on' : ''}" title="${b.pinned ? '取消置顶' : '置顶到书架最前'}" aria-label="${b.pinned ? '取消置顶' : '置顶'}"><svg viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l1 7 3 2v2H5v-2l3-2z"/></svg></button>
       <button class="more" title="改名 / 重新关联源文件">⋯</button>

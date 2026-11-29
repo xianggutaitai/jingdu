@@ -651,6 +651,7 @@
     let lpTimer = null;
     let lpStart = null;
     let suppressNextClick = false;
+    let suppressClickResetT = null;
 
     grid.addEventListener('contextmenu', e => {
       if (isNarrow() && e.target.closest('.card')) e.preventDefault();
@@ -659,6 +660,7 @@
     window.addEventListener('click', e => {
       if (suppressNextClick) {
         suppressNextClick = false;
+        clearTimeout(suppressClickResetT);
         e.stopPropagation();
         e.preventDefault();
       }
@@ -676,6 +678,8 @@
         lpStart = null;
         if (!b || H.dataset.view !== 'library' || picking) return;
         suppressNextClick = true;
+        clearTimeout(suppressClickResetT);
+        suppressClickResetT = setTimeout(() => { suppressNextClick = false; }, 450);
         try { navigator.vibrate?.(12); } catch { }
         openMobileBookSheet(b);
       }, 460);

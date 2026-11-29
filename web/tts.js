@@ -1000,7 +1000,16 @@
         clearTimeout(turnTimer);
         liveConn.activeReject = null;
         signal?.removeEventListener('abort', onAbort);
-        if (ws) ws.onmessage = null;
+        if (ws) {
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = () => {
+            if (liveConn.ws === ws) {
+              liveConn.ws = null;
+              liveConn.sig = '';
+            }
+          };
+        }
         if (err) reject(err);
         else resolve(blob);
       };
@@ -1058,13 +1067,12 @@
         finish(new Error('Live socket stream error'));
       };
       ws.onclose = ev => {
+        if (liveConn.ws === ws) {
+          liveConn.ws = null;
+          liveConn.sig = '';
+        }
         if (!done) {
-          if (pcmParts.length > 2) {
-            const merged = concatUint8Arrays(pcmParts);
-            finish(null, pcm16ToWavBlob(merged, sampleRate, 1));
-          } else {
-            finish(new Error(ev?.reason || 'Live socket closed mid-turn'));
-          }
+          finish(new Error(ev?.reason || 'Live socket closed mid-turn'));
         }
       };
 
@@ -1149,13 +1157,33 @@
     });
   }
 
+  async function fetchWithTtsTimeout(url, options = {}, timeoutMs = 15000) {
+    const ac = new AbortController();
+    const parentSig = options.signal;
+    if (parentSig?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    const onParentAbort = () => { try { ac.abort(); } catch { } };
+    parentSig?.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => { try { ac.abort(); } catch { } }, timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: ac.signal });
+    } catch (err) {
+      if (err?.name === 'AbortError' && !parentSig?.aborted) {
+        throw new Error('语音节点响应超时');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      parentSig?.removeEventListener('abort', onParentAbort);
+    }
+  }
+
   async function synthesizeViaGeminiRestFallback(text, apiKey, styleObj, signal) {
     const catalog = await discoverGeminiAudioModels(apiKey);
     const modelId = catalog.restTtsModels[0] || 'gemini-2.5-flash-preview-tts';
     const voiceName = prefs.apiCustomVoice || styleObj.geminiVoice;
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`, {
+      const r = await fetchWithTtsTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`, {
         method: 'POST',
         signal,
         headers: {
@@ -1173,7 +1201,7 @@
             }
           }
         })
-      });
+      }, 18000);
       const data = await r.json().catch(() => ({}));
       if (r.status === 429 && attempt === 0) {
         const errMsg = String(data?.error?.message || '');
@@ -1220,7 +1248,7 @@
   }
 
   async function requestGoogleCloudAudioBlob(text, key, styleObj, signal) {
-    const callVoice = async vName => fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
+    const callVoice = async vName => fetchWithTtsTimeout('https://texttospeech.googleapis.com/v1/text:synthesize', {
       method: 'POST',
       signal,
       headers: {
@@ -1232,7 +1260,7 @@
         voice: { languageCode: 'cmn-CN', name: vName },
         audioConfig: { audioEncoding: 'MP3' }
       })
-    });
+    }, 16000);
 
     const primaryVoice = prefs.apiCustomVoice || styleObj.gcloudVoice;
     let r = await callVoice(primaryVoice);
@@ -1453,19 +1481,28 @@
   }
 
   function registerBlobUrl(cacheKey, blob) {
+    const existing = state.readyUrlMap.get(cacheKey);
+    if (existing && existing !== audio.src) {
+      try { URL.revokeObjectURL(existing); } catch { }
+      state.blobUrls = state.blobUrls.filter(x => x.url !== existing);
+    }
     const safeBlob = (blob && blob.type && /^audio\//i.test(blob.type))
       ? blob
       : new Blob([blob], { type: 'audio/mpeg' });
     const url = URL.createObjectURL(safeBlob);
     state.readyUrlMap.set(cacheKey, url);
     state.blobUrls.push({ key: cacheKey, url });
-    while (state.blobUrls.length > 160) {
+    let guard = state.blobUrls.length;
+    while (state.blobUrls.length > 160 && guard-- > 0) {
       const evicted = state.blobUrls.shift();
-      if (evicted && evicted.url !== audio.src) {
-        state.prefetchCache.delete(evicted.key);
-        state.readyUrlMap.delete(evicted.key);
-        try { URL.revokeObjectURL(evicted.url); } catch { }
+      if (!evicted) break;
+      if (evicted.url === audio.src) {
+        state.blobUrls.push(evicted);
+        continue;
       }
+      state.prefetchCache.delete(evicted.key);
+      if (state.readyUrlMap.get(evicted.key) === evicted.url) state.readyUrlMap.delete(evicted.key);
+      try { URL.revokeObjectURL(evicted.url); } catch { }
     }
     return url;
   }
@@ -1872,19 +1909,32 @@
   async function callSingleEdgeNodeBlob(node, text, styleObj, signal) {
     const dataArgs = [text, prefs.apiCustomVoice || styleObj.edgeFull, styleObj.edgeRate ?? 0, styleObj.edgePitch ?? -2];
     const base = `https://${node.host}${node.prefix}/call/${node.ep}`;
-    const r1 = await fetch(base, {
+    const r1 = await fetchWithTtsTimeout(base, {
       method: 'POST',
       signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: dataArgs })
-    });
+    }, 12000);
     if (!r1.ok) throw new Error(`Edge node ${node.host} HTTP ${r1.status}`);
     const j1 = await r1.json();
     if (!j1?.event_id) throw new Error(`Edge node ${node.host} missing event_id`);
 
-    const r2 = await fetch(`${base}/${j1.event_id}`, { signal });
-    if (!r2.ok) throw new Error(`Edge node ${node.host} SSE HTTP ${r2.status}`);
-    const sse = await r2.text();
+    const sseAc = new AbortController();
+    const onParent = () => { try { sseAc.abort(); } catch { } };
+    signal?.addEventListener('abort', onParent, { once: true });
+    const sseTimer = setTimeout(() => { try { sseAc.abort(); } catch { } }, 15000);
+    let sse = '';
+    try {
+      const r2 = await fetch(`${base}/${j1.event_id}`, { signal: sseAc.signal });
+      if (!r2.ok) throw new Error(`Edge node ${node.host} SSE HTTP ${r2.status}`);
+      sse = await r2.text();
+    } catch (err) {
+      if (err?.name === 'AbortError' && !signal?.aborted) throw new Error(`Edge node ${node.host} SSE timeout`);
+      throw err;
+    } finally {
+      clearTimeout(sseTimer);
+      signal?.removeEventListener('abort', onParent);
+    }
     let mp3Url = '';
     for (const line of sse.split(/\r?\n/)) {
       if (!line.startsWith('data:')) continue;
@@ -1907,9 +1957,22 @@
     }
     if (!mp3Url) throw new Error(`Edge node ${node.host} returned empty audio`);
 
-    const rAudio = await fetch(mp3Url, { signal });
-    if (!rAudio.ok) throw new Error(`Edge MP3 HTTP ${rAudio.status}`);
-    const ab = await rAudio.arrayBuffer();
+    const dlAc = new AbortController();
+    const onDlParent = () => { try { dlAc.abort(); } catch { } };
+    signal?.addEventListener('abort', onDlParent, { once: true });
+    const dlTimer = setTimeout(() => { try { dlAc.abort(); } catch { } }, 15000);
+    let ab;
+    try {
+      const rAudio = await fetch(mp3Url, { signal: dlAc.signal });
+      if (!rAudio.ok) throw new Error(`Edge MP3 HTTP ${rAudio.status}`);
+      ab = await rAudio.arrayBuffer();
+    } catch (err) {
+      if (err?.name === 'AbortError' && !signal?.aborted) throw new Error(`Edge node ${node.host} MP3 download timeout`);
+      throw err;
+    } finally {
+      clearTimeout(dlTimer);
+      signal?.removeEventListener('abort', onDlParent);
+    }
     const u8 = new Uint8Array(ab);
     if (!isValidAudioBytes(u8)) {
       throw new Error(`Edge node ${node.host} returned invalid non-MP3 payload`);
@@ -2014,11 +2077,11 @@
 
     const p = (async () => {
       const cachedBlob = await idbGetAudioBlob(cacheKey);
+      if (sig.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
       if (cachedBlob && cachedBlob.size > 64) {
         state.inflightControllers.delete(ctrl);
         return registerBlobUrl(cacheKey, cachedBlob);
       }
-      if (sig.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
 
       let freshBlob;
       if (cfg.kind === 'msedge-cloud') {
@@ -2033,7 +2096,7 @@
           ? `<mstts:express-as style="${styleObj.azureStyle}" styledegree="1.15"><prosody rate="-3%" pitch="-2%">${escXml(text)}</prosody></mstts:express-as>`
           : `<prosody rate="-2%" pitch="-2%">${escXml(text)}</prosody>`;
         const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="zh-CN"><voice name="${vName}">${inner}</voice></speak>`;
-        const r = await fetch(cfg.url, {
+        const r = await fetchWithTtsTimeout(cfg.url, {
           method: 'POST',
           signal: sig,
           headers: {
@@ -2042,13 +2105,13 @@
             'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3'
           },
           body: ssml
-        });
+        }, 16000);
         if (!r.ok) throw new Error('Microsoft Azure HTTP ' + r.status);
         freshBlob = await r.blob();
       } else if (cfg.kind === 'openai') {
         const headers = { 'Content-Type': 'application/json' };
         if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
-        const r = await fetch(cfg.url, {
+        const r = await fetchWithTtsTimeout(cfg.url, {
           method: 'POST',
           signal: sig,
           headers,
@@ -2059,23 +2122,24 @@
             response_format: 'mp3',
             speed: 1.0
           })
-        });
+        }, 16000);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         freshBlob = await r.blob();
       } else {
         const headers = { 'Content-Type': 'application/json' };
         if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
-        const r = await fetch(cfg.url, {
+        const r = await fetchWithTtsTimeout(cfg.url, {
           method: 'POST',
           signal: sig,
           headers,
           body: JSON.stringify({ text, voice: vKey, speed: 1.0 })
-        });
+        }, 16000);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         freshBlob = await r.blob();
       }
 
       state.inflightControllers.delete(ctrl);
+      if (sig.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
       idbPutAudioBlob(cacheKey, freshBlob).catch(() => {});
       return registerBlobUrl(cacheKey, freshBlob);
     })().catch(err => {
@@ -2298,6 +2362,7 @@
     ensureWsProgressTicker(false);
     state.packCues = pack.cues || [];
     const { paras } = await loadUnitsForChapter(state.bookSnap.id, state.ch);
+    if (session !== state.session || !state.active || !state.bookSnap) return false;
     state.packParas = paras;
 
     let seekTime = 0;
@@ -2310,6 +2375,10 @@
     audio.playbackRate = effectiveSpeed();
     audio.currentTime = seekTime;
     await audio.play();
+    if (session !== state.session || !state.active) {
+      try { audio.pause(); } catch { }
+      return false;
+    }
     state.loading = false;
     state.playing = true;
     syncAllPlayerUI();
@@ -2345,6 +2414,25 @@
       const found = state.packParas.find(x => x.pIdx === curP) || state.packParas[0];
       if (found?.el) highlightParagraph(found.el);
     }
+  });
+
+  audio.addEventListener('error', () => {
+    if (!state.active || !state.playing || state.mode !== 'stream') return;
+    const session = state.session;
+    state.consecutiveStreamErrs = (state.consecutiveStreamErrs || 0) + 1;
+    if (state.consecutiveStreamErrs <= 3) {
+      if (state.idx + 1 < state.units.length) {
+        state.idx++;
+        playCurrentStreamUnit(session, 0);
+      } else {
+        advanceChapter(session);
+      }
+      return;
+    }
+    state.playing = false;
+    state.loading = false;
+    syncBgKeepAlive(false);
+    syncAllPlayerUI();
   });
 
   audio.addEventListener('ended', () => {
@@ -2447,9 +2535,13 @@
       // 偶发单句解码异常（如 NotSupportedError / 特殊外文符号合成空包）时，自动清掉该句缓存并无感跳读下一句，绝不弹窗断播！
       if (cfg) state.prefetchCache.delete(getCacheKeyFor(cfg, prefs.voice, unit.text));
       state.consecutiveStreamErrs = (state.consecutiveStreamErrs || 0) + 1;
-      if (state.consecutiveStreamErrs <= 3 && state.idx + 1 < state.units.length) {
-        state.idx++;
-        playCurrentStreamUnit(session, 0);
+      if (state.consecutiveStreamErrs <= 3) {
+        if (state.idx + 1 < state.units.length) {
+          state.idx++;
+          playCurrentStreamUnit(session, 0);
+        } else {
+          advanceChapter(session);
+        }
         return;
       }
       toast(humanizeTtsError(errMsg), 3600);
@@ -2473,19 +2565,20 @@
       stopTTS();
       return;
     }
-    state.ch = nextCh;
-
-    // 若当前阅读页正好开着这本书，顺滑追加/跟进章节；若在书架后台，则直接从 IndexedDB 静默读取下一章继续播放！
+    const prevCh = state.ch;
+    const wasViewingPrev = isReaderShowingAudioBook() && typeof currentChapter === 'function' && currentChapter() === prevCh;
+    // 若当前阅读页正好开着这本书，顺滑追加下一章（不强行跳走用户已主动翻阅的其他位置）
     if (isReaderShowingAudioBook() && typeof artOf === 'function' && !artOf(nextCh)) {
       if (typeof appendNext === 'function') await appendNext().catch(() => {});
-      if (isReaderShowingAudioBook() && typeof artOf === 'function' && !artOf(nextCh) && typeof goto === 'function') {
+      if (wasViewingPrev && isReaderShowingAudioBook() && typeof artOf === 'function' && !artOf(nextCh) && typeof goto === 'function') {
         await goto(nextCh, 0).catch(() => {});
       }
     }
-    if (!state.active || session !== state.session) return;
+    if (!state.active || session !== state.session || !state.bookSnap) return;
 
     const { units, paras } = await loadUnitsForChapter(state.bookSnap.id, nextCh);
-    if (!state.active || session !== state.session) return;
+    if (!state.active || session !== state.session || !state.bookSnap) return;
+    state.ch = nextCh;
     state.units = units;
     state.packParas = paras;
     state.idx = 0;
@@ -2572,6 +2665,11 @@
     state.session++;
     abortInflightFetches();
     ensureWsProgressTicker(false);
+    if (sleepState.pendingFinishUnit) {
+      sleepState.pendingFinishUnit = false;
+      clearTimeout(sleepState.hardStopTimer);
+      sleepState.hardStopTimer = null;
+    }
     state.playing = false;
     state.loading = false;
     syncBgKeepAlive(false);
@@ -2628,6 +2726,12 @@
     if (typeof speechSynthesis !== 'undefined') {
       try { speechSynthesis.cancel(); } catch { }
     }
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'none';
+        navigator.mediaSession.metadata = null;
+      } catch { }
+    }
     highlightParagraph(null);
     clearPrefetchBlobs();
     syncAllPlayerUI();
@@ -2643,13 +2747,16 @@
 
     if (state.active && state.playing) {
       try { audio.pause(); } catch { }
-      state.loading = (state.mode === 'stream');
+      state.loading = (state.mode === 'stream' || state.mode === 'cloud-pack');
     }
     syncAllPlayerUI();
 
     const triggerPlayback = () => {
       if (!state.active || !state.playing) return;
       const session = ++state.session;
+      if (state.mode === 'cloud-pack') {
+        state.mode = 'stream';
+      }
       if (state.mode === 'stream') {
         const cfg = resolveStreamConfig();
         const curUnit = state.units[state.idx];

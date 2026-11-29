@@ -244,9 +244,7 @@
     const body = doc.body || doc.querySelector('body') || doc.documentElement;
     if (!body) return '';
 
-    body.querySelectorAll('script, style, link, meta, title, head, iframe, object, embed, form, noscript').forEach(el => el.remove());
-
-    // 将 SVG <image> 转为标准 <img>，确保插图与全屏封面正常渲染
+    // 先将 SVG <image> 转为标准 <img>，再彻底清除其余内联 SVG / MathML / Base / Template 等可执行容器
     body.querySelectorAll('svg image, image').forEach(im => {
       const href = im.getAttribute('href') || im.getAttribute('xlink:href') || '';
       if (!href) return;
@@ -257,10 +255,18 @@
       else im.replaceWith(img);
     });
 
+    body.querySelectorAll('script, style, link, meta, title, head, base, area, template, math, svg, foreignObject, iframe, object, embed, form, noscript').forEach(el => el.remove());
+
     body.querySelectorAll('img').forEach(img => {
       const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
       if (!src) { img.remove(); return; }
-      img.setAttribute('src', resolveAssetUrl(src));
+      const resolvedSrc = String(resolveAssetUrl(src) || '').trim();
+      const normSrc = resolvedSrc.replace(/[\x00-\x20]+/g, '');
+      if (!resolvedSrc || !/^(https?:\/\/|\.?\/api\/book\/|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i.test(normSrc)) {
+        img.remove();
+        return;
+      }
+      img.setAttribute('src', resolvedSrc);
       img.removeAttribute('srcset');
       img.removeAttribute('width');
       img.removeAttribute('height');
@@ -269,11 +275,13 @@
 
     body.querySelectorAll('a[href]').forEach(a => {
       const href = (a.getAttribute('href') || '').trim();
-      if (!href) return;
-      if (/^(https?:|mailto:)/i.test(href)) {
+      if (!href) { a.removeAttribute('href'); return; }
+      const normHref = href.replace(/[\x00-\x20]+/g, '');
+      if (/^(https?:|mailto:)/i.test(normHref)) {
+        a.setAttribute('href', href);
         a.setAttribute('target', '_blank');
-        a.setAttribute('rel', 'noopener');
-      } else if (/^javascript:/i.test(href)) {
+        a.setAttribute('rel', 'noopener noreferrer');
+      } else if (/^[a-z][a-z0-9+.-]*:/i.test(normHref)) {
         a.removeAttribute('href');
       } else {
         const resolved = resolveInternalLink(href);
@@ -284,12 +292,15 @@
 
     const allowedAttrs = new Set(['id', 'src', 'href', 'data-x', 'alt', 'colspan', 'rowspan', 'class']);
     body.querySelectorAll('*').forEach(el => {
+      const tagLower = el.tagName.toLowerCase();
       for (const attr of [...el.attributes]) {
         const nm = attr.name.toLowerCase();
         if (nm === 'epub:type' && /noteref|footnote|rearnote/i.test(attr.value)) {
           el.classList.add('fn-ref');
         }
-        if (!allowedAttrs.has(nm)) el.removeAttribute(attr.name);
+        if (!allowedAttrs.has(nm) || (nm === 'href' && tagLower !== 'a') || (nm === 'src' && tagLower !== 'img')) {
+          el.removeAttribute(attr.name);
+        }
       }
       if (el.className && el.className !== 'fn-ref' && el.className !== 'pg' && el.className !== 'scanpage') {
         el.removeAttribute('class');
@@ -521,16 +532,23 @@
 
   async function renderPdfPageJpeg(page, targetWidth = 960, quality = 0.82) {
     const vp1 = page.getViewport({ scale: 1 });
-    const scale = Math.min(2.2, targetWidth / Math.max(1, vp1.width));
+    let scale = Math.min(2.2, targetWidth / Math.max(1, vp1.width));
+    const maxPixels = 12_500_000;
+    if (vp1.width * vp1.height * scale * scale > maxPixels) {
+      scale = Math.sqrt(maxPixels / Math.max(1, vp1.width * vp1.height));
+    }
     const vp = page.getViewport({ scale });
     const cv = document.createElement('canvas');
-    cv.width = Math.round(vp.width);
-    cv.height = Math.round(vp.height);
+    cv.width = Math.max(1, Math.round(vp.width));
+    cv.height = Math.max(1, Math.round(vp.height));
     const ctx = cv.getContext('2d');
+    if (!ctx) throw new Error('设备画布初始化失败');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, cv.width, cv.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
     const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', quality));
+    cv.width = 0; cv.height = 0;
+    if (!blob) throw new Error('PDF 页面渲染超出设备内存上限');
     return new Uint8Array(await blob.arrayBuffer());
   }
 
@@ -919,7 +937,8 @@
     const fallbackTitle = cleanBookTitle(file.name.replace(/\.[^.]+$/, ''), '导入文档');
 
     if (ext === 'html' || ext === 'htm') {
-      const cleaned = sanitizeChapterDom(raw, s => s, s => s);
+      const safeHtmlImg = s => /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(String(s || '').trim()) ? String(s).trim() : '';
+      const cleaned = sanitizeChapterDom(raw, safeHtmlImg, s => String(s || '').replace(/^#/, ''));
       const txt = plainTextFromHtml(cleaned);
       if (!txt.trim()) throw new Error('HTML 文件内容为空');
       const chapters = [{ i: 0, title: fallbackTitle, html: cleaned, text: txt, chars: txt.length, imgs: 0 }];
@@ -1129,11 +1148,17 @@
     }, true);
 
     // 检查是否有通过系统分享菜单（PWA Share Target）传进来的待导入文件
-    if (location.search.includes('shared=1') && typeof window.consumePendingSharedFiles === 'function') {
+    if (location.search.includes('shared=err')) {
+      history.replaceState(null, '', location.pathname + location.hash);
+      setTimeout(() => toast('接收系统分享文件失败（文件可能过大或存储空间不足），请改点右上角「+」导入', 4500), 300);
+    } else if (location.search.includes('shared=1') && typeof window.consumePendingSharedFiles === 'function') {
       window.__jingduImportingShared = true;
       history.replaceState(null, '', location.pathname + location.hash);
-      window.consumePendingSharedFiles().then(sharedFiles => {
-        if (sharedFiles?.length) return importFilesOnMobileStandalone(sharedFiles);
+      window.consumePendingSharedFiles().then(async sharedFiles => {
+        if (sharedFiles?.length) {
+          await importFilesOnMobileStandalone(sharedFiles);
+          await window.ackPendingSharedFiles?.();
+        }
       }).finally(() => {
         window.__jingduImportingShared = false;
       }).catch(() => {});

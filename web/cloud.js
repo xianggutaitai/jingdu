@@ -171,6 +171,17 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     }
   }
 
+  const noteWriteLocks = new Map();
+  function withNoteLock(bid, fn) {
+    const prev = noteWriteLocks.get(bid) || Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    noteWriteLocks.set(bid, next);
+    next.finally(() => {
+      if (noteWriteLocks.get(bid) === next) noteWriteLocks.delete(bid);
+    });
+    return next;
+  }
+
   async function idbSet(store, key, val, retried = false) {
     memFallback[store]?.set(key, val);
     const db = await openCloudDB();
@@ -181,11 +192,16 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         tx.objectStore(store).put(val, key);
         tx.oncomplete = () => res();
         tx.onerror = () => rej(tx.error);
+        tx.onabort = () => rej(tx.error || new Error('IndexedDB transaction aborted'));
       });
     } catch (err) {
-      if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
+      const msg = String(err?.name || err?.message || '');
+      if (!retried && /InvalidStateError|closing/i.test(msg)) {
         dbInst = null;
         return idbSet(store, key, val, true);
+      }
+      if (/QuotaExceeded/i.test(msg) && typeof toast === 'function') {
+        toast('手机本地存储空间不足，请点书架右上角扫帚清理离线缓存', 4200);
       }
     }
   }
@@ -361,26 +377,103 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, len);
   }
 
-  async function gunzipBytes(u8) {
+  const MAX_GUNZIP_BYTES = 32 * 1024 * 1024;
+  async function gunzipBytes(u8, maxBytes = MAX_GUNZIP_BYTES) {
     if (typeof DecompressionStream === 'undefined') {
       throw new Error('当前系统浏览器版本过低，不支持原生 Gzip 解压（需 iOS 16.4+）');
     }
     const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+    const reader = stream.getReader();
+    const chunks = [];
+    let total = 0;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { reader.cancel(); } catch { }
+    }, 20000);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (timedOut) throw new Error('离线包解压超时');
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { reader.cancel(); } catch { }
+          throw new Error('离线包单章解压体积超过安全上限');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    if (timedOut) throw new Error('离线包解压超时');
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) { out.set(c, pos); pos += c.byteLength; }
+    return out;
+  }
+
+  function sanitizeStandaloneChapterHtml(rawHtml) {
+    if (!rawHtml) return '';
+    const doc = new DOMParser().parseFromString(`<body>${rawHtml}</body>`, 'text/html');
+    const body = doc.body;
+    if (!body) return '';
+    body.querySelectorAll('script, style, link, meta, title, head, base, area, template, math, svg, foreignObject, iframe, object, embed, applet, form, noscript').forEach(el => el.remove());
+    const allowedAttrs = new Set(['id', 'src', 'href', 'data-x', 'alt', 'colspan', 'rowspan', 'class', 'target', 'rel']);
+    body.querySelectorAll('*').forEach(el => {
+      const tag = el.tagName.toLowerCase();
+      for (const attr of [...el.attributes]) {
+        const nm = attr.name.toLowerCase();
+        if (!allowedAttrs.has(nm) || (nm === 'href' && tag !== 'a') || (nm === 'src' && tag !== 'img')) {
+          el.removeAttribute(attr.name);
+        }
+      }
+      if (tag === 'img') {
+        const src = (el.getAttribute('src') || '').trim();
+        const norm = src.replace(/[\x00-\x20]+/g, '');
+        if (!src || !/^(https?:\/\/|\.?\/api\/book\/|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i.test(norm)) {
+          el.remove();
+          return;
+        }
+      } else if (tag === 'a') {
+        const href = (el.getAttribute('href') || '').trim();
+        if (href) {
+          const norm = href.replace(/[\x00-\x20]+/g, '');
+          if (href.startsWith('#')) {
+            el.removeAttribute('target');
+            el.removeAttribute('rel');
+          } else if (/^(https?:|mailto:)/i.test(norm)) {
+            el.setAttribute('target', '_blank');
+            el.setAttribute('rel', 'noopener noreferrer');
+          } else {
+            el.removeAttribute('href');
+          }
+        }
+      }
+    });
+    return body.innerHTML;
   }
 
   function parseJdbkBuffer(arrayBuffer) {
-    if (arrayBuffer.byteLength < 12) throw new Error('离线包数据不完整');
+    if (!arrayBuffer || arrayBuffer.byteLength < 12) throw new Error('离线包数据不完整');
     const magic = new Uint8Array(arrayBuffer, 0, 8);
     const expect = [0x4a, 0x44, 0x42, 0x4b, 0x01, 0x00, 0x00, 0x00];
     for (let i = 0; i < 8; i++) {
       if (magic[i] !== expect[i]) throw new Error('离线包格式标识不匹配');
     }
     const hlen = new DataView(arrayBuffer, 8, 4).getUint32(0, true);
-    if (12 + hlen > arrayBuffer.byteLength) throw new Error('离线包头部损坏');
+    const dataStart = 12 + hlen;
+    if (dataStart > arrayBuffer.byteLength) throw new Error('离线包头部损坏');
     const manifestJson = new TextDecoder('utf-8').decode(new Uint8Array(arrayBuffer, 12, hlen));
     const manifest = JSON.parse(manifestJson);
-    return { manifest, dataStart: 12 + hlen, buffer: arrayBuffer };
+    for (const f of (manifest.files || [])) {
+      const off = Number(f?.offset);
+      const len = Number(f?.length);
+      if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len < 0 || dataStart + off + len > arrayBuffer.byteLength) {
+        throw new Error('离线包切片偏移越界或文件下载不完整');
+      }
+    }
+    return { manifest, dataStart, buffer: arrayBuffer };
   }
 
   function computeU16Cum(text, cpCum) {
@@ -447,12 +540,13 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       if (f.path.startsWith('chapter/')) {
         const chIdx = Number(f.path.slice(8));
         const bytes = f.gzip ? await gunzipBytes(rawSlice) : rawSlice;
-        // 改为相对路径 ./api/book/... 以便部署在 GitHub Pages 子目录时 Service Worker 也能拦截
-        const htmlStr = new TextDecoder('utf-8').decode(bytes)
+        // 改为相对路径 ./api/book/... 并经严格 DOM 白名单净化后再落入本地库
+        const rawDecoded = new TextDecoder('utf-8').decode(bytes)
           .replace(/(src=["'])\/api\/book\//g, '$1./api/book/');
+        const htmlStr = sanitizeStandaloneChapterHtml(rawDecoded);
         chapters.push([`${bid}:${chIdx}`, { html: htmlStr, rev: manifest.contentRevision || 0 }]);
       } else if (f.path === 'all.txt') {
-        const bytes = f.gzip ? await gunzipBytes(rawSlice) : rawSlice;
+        const bytes = f.gzip ? await gunzipBytes(rawSlice, 64 * 1024 * 1024) : rawSlice;
         fullText = new TextDecoder('utf-8').decode(bytes);
       } else {
         const copied = buffer.slice(dataStart + f.offset, dataStart + f.offset + f.length);
@@ -465,10 +559,12 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
     const u16cum = computeU16Cum(fullText, manifest.book?.cum || [0]);
     const db = await openCloudDB();
+    if (!db) throw new Error('浏览器离线存储不可用，请检查是否处于无痕浏览模式');
     await new Promise((res, rej) => {
       const tx = db.transaction(['books', 'chapters', 'assets', 'texts', 'covers'], 'readwrite');
       tx.objectStore('books').put({
         ...manifest.book,
+        contentRevision: manifest.contentRevision || manifest.book?.contentRevision || 0,
         bundleHash: bundleHash || '',
         bundleSize: arrayBuffer.byteLength,
         cachedAt: Date.now()
@@ -485,6 +581,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       if (coverRec) tx.objectStore('covers').put(coverRec, bid);
       tx.oncomplete = () => res();
       tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error || new Error('离线书籍写入失败（可能设备存储空间不足）'));
     });
     if (coverRec?.blob) registerCoverBlob(bid, coverRec.blob);
   }
@@ -650,7 +747,9 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     // 兼容直接粘贴 JSON 或 JDP1.<base64url>
     if (clean.startsWith('{')) {
       const j = JSON.parse(clean);
-      if (!j.cid || !j.cs || !j.rt || !j.fid) throw new Error('配对文件内容不完整');
+      if (!j.cid || !j.cs || !j.rt || !j.fid || !/^[A-Za-z0-9_-]{6,160}$/.test(String(j.fid))) {
+        throw new Error('配对文件内容不完整或目录 ID 格式无效');
+      }
       return j;
     }
     const body = clean.startsWith('JDP1.') ? clean.slice(5) : clean;
@@ -666,7 +765,9 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       throw new Error('配对码格式不正确，请从电脑端「☁ 云同步」重新复制');
     }
     const j = JSON.parse(decoded);
-    if (!j.cid || !j.cs || !j.rt || !j.fid) throw new Error('配对码缺少必要字段');
+    if (!j.cid || !j.cs || !j.rt || !j.fid || !/^[A-Za-z0-9_-]{6,160}$/.test(String(j.fid))) {
+      throw new Error('配对码缺少必要字段或目录 ID 无效');
+    }
     return j;
   }
 
@@ -711,33 +812,46 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     }
   }
 
-  async function getDriveAccessToken(force = false) {
+  let inflightTokenRefresh = null;
+  async function getDriveAccessToken(force = false, failedToken = '') {
     const auth = await loadCloudAuth();
     if (!auth) throw new Error('尚未连接 Google 云盘');
     const now = Date.now();
     if (!force && auth.accessToken && auth.expiresAt && auth.expiresAt - now > 90000) {
       return auth.accessToken;
     }
-    const body = new URLSearchParams({
-      client_id: auth.cid,
-      client_secret: auth.cs,
-      refresh_token: auth.rt,
-      grant_type: 'refresh_token'
-    });
-    const resp = await rawFetchWithTimeout(OAUTH_TOKEN_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString()
-    }, 12000);
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.access_token) {
-      throw new Error(data.error_description || data.error || ('令牌刷新失败 HTTP ' + resp.status));
+    if (force && failedToken && auth.accessToken && auth.accessToken !== failedToken && auth.expiresAt && auth.expiresAt - now > 60000) {
+      return auth.accessToken;
     }
-    auth.accessToken = data.access_token;
-    auth.expiresAt = Date.now() + (Number(data.expires_in || 3500) * 1000);
-    if (data.refresh_token) auth.rt = data.refresh_token;
-    await saveCloudAuth(auth);
-    return auth.accessToken;
+    if (inflightTokenRefresh) return inflightTokenRefresh;
+    inflightTokenRefresh = (async () => {
+      const latestAuth = (await loadCloudAuth()) || auth;
+      const body = new URLSearchParams({
+        client_id: latestAuth.cid,
+        client_secret: latestAuth.cs,
+        refresh_token: latestAuth.rt,
+        grant_type: 'refresh_token'
+      });
+      const resp = await rawFetchWithTimeout(OAUTH_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString()
+      }, 12000);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.access_token) {
+        throw new Error(data.error_description || data.error || ('令牌刷新失败 HTTP ' + resp.status));
+      }
+      latestAuth.accessToken = data.access_token;
+      latestAuth.expiresAt = Date.now() + (Number(data.expires_in || 3500) * 1000);
+      if (data.refresh_token) latestAuth.rt = data.refresh_token;
+      await saveCloudAuth(latestAuth);
+      return latestAuth.accessToken;
+    })();
+    try {
+      return await inflightTokenRefresh;
+    } finally {
+      inflightTokenRefresh = null;
+    }
   }
 
   async function driveFetch(url, options = {}, retryAuth = true, timeoutMs = 15000) {
@@ -745,18 +859,19 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     const headers = { ...(options.headers || {}), Authorization: 'Bearer ' + tok };
     const resp = await rawFetchWithTimeout(url, { ...options, headers }, timeoutMs);
     if (resp.status === 401 && retryAuth) {
-      const fresh = await getDriveAccessToken(true);
+      const fresh = await getDriveAccessToken(true, tok);
       return rawFetchWithTimeout(url, { ...options, headers: { ...(options.headers || {}), Authorization: 'Bearer ' + fresh } }, timeoutMs);
     }
     return resp;
   }
 
   async function driveListFolder(folderId) {
+    const safeFid = String(folderId || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const map = new Map();
     let pageToken = '';
     while (true) {
       const params = new URLSearchParams({
-        q: `'${folderId}' in parents and trashed=false`,
+        q: `'${safeFid}' in parents and trashed=false`,
         spaces: 'drive',
         fields: 'nextPageToken,files(id,name,size,md5Checksum,modifiedTime)',
         pageSize: '1000'
@@ -925,6 +1040,31 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     } else {
       cloudRuntime.state.preferences = {};
     }
+
+    // 合并阅读页退出瞬间通过 localStorage 同步抢存的快速进度快照，防止 iOS 挂起后台中断 IndexedDB
+    try {
+      const fastKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('jingdu.fastProgress.')) fastKeys.push(k);
+      }
+      for (const k of fastKeys) {
+        const fbid = k.slice('jingdu.fastProgress.'.length);
+        const fp = JSON.parse(localStorage.getItem(k) || 'null');
+        if (fbid && fp && typeof fp === 'object') {
+          const tsSec = normSec(fp.ts);
+          const prev = cloudRuntime.state.progress[fbid];
+          if (!prev || tsSec >= normSec(prev.ts)) {
+            cloudRuntime.state.progress[fbid] = {
+              ch: fp.ch || 0, off: fp.off || 0, pct: fp.pct || 0,
+              simp: !!fp.simp, cr: fp.cr || 0, ts: tsSec || (Date.now() / 1000)
+            };
+            cloudRuntime.dirtyState = true;
+          }
+        }
+        localStorage.removeItem(k);
+      }
+    } catch { }
 
     let devSet = await idbGet('kv', 'deviceSettings').catch(() => null);
     if (!devSet || isDesktopContaminatedTypography(devSet)) {
@@ -1137,22 +1277,28 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       });
 
       // 5a. 先处理手机本地有新划线的书（合并后写回云盘）
+      const syncedDirtyBids = [];
       for (const bid of dirtyList) {
         const fname = `note.${bid}.json`;
         const rFile = filesMap.get(fname);
-        let localNotes = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
-        if (rFile) {
-          const remoteNotes = await driveDownloadJson(rFile.id).catch(() => ({ items: [], deleted: [] }));
-          localNotes = mergeNoteObjects(localNotes, remoteNotes);
-          await idbSet('notes', bid, localNotes);
-        }
+        let localNotes = await withNoteLock(bid, async () => {
+          let curN = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
+          if (rFile) {
+            const remoteNotes = await driveDownloadJson(rFile.id).catch(() => ({ items: [], deleted: [] }));
+            curN = mergeNoteObjects(curN, remoteNotes);
+            await idbSet('notes', bid, curN);
+          }
+          return curN;
+        });
+        const cachedBookMeta = await idbGet('books', bid).catch(() => null);
+        const noteRev = cachedBookMeta?.contentRevision ?? (st.books.find(x => x.id === bid)?.contentRevision || 0);
         if (localNotes.items?.length || localNotes.deleted?.length || rFile) {
           cloudRuntime.phase = '正在上传新划线与批注…';
           updateCloudHeaderBadge();
           const mergedHash = await computeNotesHash(localNotes);
           const upInfo = await driveUploadJson(auth.fid, fname, {
             bid,
-            contentRevision: (st.books.find(x => x.id === bid)?.contentRevision) || 0,
+            contentRevision: noteRev,
             items: localNotes.items || [],
             deleted: localNotes.deleted || [],
             updatedAt: Date.now()
@@ -1161,15 +1307,36 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
           rNotesIdx[bid] = { fileId: upInfo.id, hash: mergedHash, count: cnt, updatedAt: Date.now() };
           cloudRuntime.syncedNoteHashes[bid] = mergedHash;
           needPushState = true;
+          cloudRuntime.dirtyState = true;
         }
-        cloudRuntime.dirtyNotes.delete(bid);
+        syncedDirtyBids.push(bid);
+        const activeBookNow = typeof book !== 'undefined' ? book : null;
+        if (document.documentElement.dataset.view === 'reader' && activeBookNow?.id === bid && typeof mergePendingNotes === 'function' && typeof adoptNotes === 'function') {
+          const mergedUi = mergePendingNotes(localNotes, bid);
+          notes = mergedUi.items;
+          tombstones = mergedUi.deleted;
+          adoptNotes(notes);
+        }
       }
       st.notesIndex = rNotesIdx;
 
-      // 6. 若手机端有进度/笔记/置顶变更，写回云端 state.json（严禁写入任何阅读版式 settings / reading）
+      // 6. 若手机端有进度/笔记/置顶变更，写回前再重读一次云端最新 state.json 合并，杜绝并发覆盖
       if (needPushState && (st.books.length || remoteStateFile)) {
         cloudRuntime.phase = '正在写回阅读进度…';
         updateCloudHeaderBadge();
+        if (remoteStateFile?.id) {
+          const freshRemote = await driveDownloadJson(remoteStateFile.id).catch(() => null);
+          if (freshRemote && typeof freshRemote === 'object') {
+            for (const [pbid, rp] of Object.entries(freshRemote.progress || {})) {
+              const lp = st.progress[pbid];
+              if (!lp || normSec(rp.ts) > normSec(lp.ts) + 0.001) st.progress[pbid] = { ...rp, ts: normSec(rp.ts) };
+            }
+            for (const [nbid, rn] of Object.entries(freshRemote.notesIndex || {})) {
+              const ln = st.notesIndex[nbid];
+              if (!ln || Number(rn?.updatedAt || 0) > Number(ln?.updatedAt || 0)) st.notesIndex[nbid] = rn;
+            }
+          }
+        }
         const nextState = {
           version: 1,
           updatedAt: Date.now(),
@@ -1183,6 +1350,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         await driveUploadJson(auth.fid, 'state.json', nextState, remoteStateFile?.id);
         cloudRuntime.dirtyState = false;
       }
+      for (const bid of syncedDirtyBids) cloudRuntime.dirtyNotes.delete(bid);
 
       cloudRuntime.lastSyncAt = Date.now();
       cloudRuntime.phase = '已同步';
@@ -1211,9 +1379,11 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
               if (!rFile) return;
               const remoteNotes = await driveDownloadJson(rFile.id).catch(() => null);
               if (!remoteNotes) return;
-              const localNotes = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
-              const merged = mergeNoteObjects(localNotes, remoteNotes);
-              await idbSet('notes', bid, merged);
+              await withNoteLock(bid, async () => {
+                const localNotes = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
+                const merged = mergeNoteObjects(localNotes, remoteNotes);
+                await idbSet('notes', bid, merged);
+              });
               cloudRuntime.syncedNoteHashes[bid] = rIdx.hash || rFile.md5Checksum || 'synced';
             }));
           }
@@ -1722,9 +1892,12 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
           return jsonResponse(n);
         }
         const incoming = await parseBody();
-        const cur = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
-        const merged = mergeNoteObjects(cur, incoming);
-        await idbSet('notes', bid, merged);
+        const merged = await withNoteLock(bid, async () => {
+          const cur = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
+          const m = mergeNoteObjects(cur, incoming);
+          await idbSet('notes', bid, m);
+          return m;
+        });
         cloudRuntime.dirtyNotes.add(bid);
         await persistLocalState();
         scheduleCloudSync(1800);
@@ -1840,6 +2013,11 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
             (await idbGet('assets', `${bid}/cover`).catch(() => null));
       if (rec?.blob) {
         registerCoverBlob(bid, rec.blob);
+        const covUrl = coverUrlMap.get(bid);
+        if (covUrl) {
+          img.src = covUrl;
+          img.classList.add('ready', 'instant');
+        }
         return;
       }
     } else {
@@ -1848,6 +2026,15 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     if (rec && rec.blob) {
       const objUrl = URL.createObjectURL(rec.blob);
       blobUrlCache.set(cacheKey, objUrl);
+      if (blobUrlCache.size > 220) {
+        for (const [oldK, oldU] of blobUrlCache.entries()) {
+          if (!oldK.endsWith('/cover')) {
+            try { URL.revokeObjectURL(oldU); } catch { }
+            blobUrlCache.delete(oldK);
+            if (blobUrlCache.size <= 180) break;
+          }
+        }
+      }
       img.src = objUrl;
       img.classList.add('ready');
     }
@@ -2417,6 +2604,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       items.push([`${bid}/${f.path}`, { blob: new Blob([copied], { type: mime }), mime }]);
     }
     const db = await openCloudDB();
+    if (!db) throw new Error('浏览器离线存储不可用');
     await new Promise((res, rej) => {
       const tx = db.transaction(['assets', 'kv'], 'readwrite');
       const asStore = tx.objectStore('assets');
@@ -2424,6 +2612,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       tx.objectStore('kv').put(meta.audioHash || 'ok', `audioHash:${bid}`);
       tx.oncomplete = () => res();
       tx.onerror = () => rej(tx.error);
+      tx.onabort = () => rej(tx.error || new Error('语音包缓存写入失败'));
     });
     return true;
   }
@@ -2444,6 +2633,11 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     if (!audioUrl) {
       audioUrl = URL.createObjectURL(mp3Rec.blob);
       audioBlobUrlCache.set(mp3Key, audioUrl);
+      while (audioBlobUrlCache.size > 24) {
+        const [oldK, oldU] = audioBlobUrlCache.entries().next().value;
+        try { URL.revokeObjectURL(oldU); } catch { }
+        audioBlobUrlCache.delete(oldK);
+      }
     }
     let cues = [];
     const cueRec = await idbGet('assets', cueKey).catch(() => null);
@@ -2667,8 +2861,10 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
   window.consumePendingSharedFiles = async () => {
     const list = await idbGet('kv', 'pendingSharedFiles').catch(() => null);
     if (!Array.isArray(list) || !list.length) return [];
-    await idbSet('kv', 'pendingSharedFiles', []).catch(() => {});
     return list.map(it => new File([it.blob], it.name || 'shared.epub', { type: it.type || 'application/octet-stream' }));
+  };
+  window.ackPendingSharedFiles = async () => {
+    await idbSet('kv', 'pendingSharedFiles', []).catch(() => {});
   };
 
   window.hydrateAllBookImages = hydrateAllBookImages;
@@ -2706,9 +2902,14 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       if (cloudRuntime.auth && navigator.onLine) {
         setTimeout(() => syncStandaloneWithDrive({ silent: true }), 300);
       }
-      // 切回前台或恢复网络时自动静默同步双端进度与新划线
+      // 切后台时若有待同步进度/笔记立即冲刷；切回前台或恢复网络时自动静默同步双端进度与新划线
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && cloudRuntime.auth && navigator.onLine) {
+        if (!cloudRuntime.auth || !navigator.onLine) return;
+        if (document.hidden) {
+          if (cloudRuntime.dirtyState || cloudRuntime.dirtyNotes.size) {
+            syncStandaloneWithDrive({ silent: true }).catch(() => {});
+          }
+        } else {
           syncStandaloneWithDrive({ silent: true }).catch(() => {});
         }
       });

@@ -88,7 +88,7 @@ function touchNotes(slow = false) {
 }
 
 async function persistNotes() {
-  if (notesSavePromise) await notesSavePromise;
+  while (notesSavePromise) await notesSavePromise;
   // 本轮只处理当前快照，编辑期间新增的版本由其保存事件继续提交。
   const pending = readNoteOutbox();
   if (!pending.size) { updateNoteSaveStatus(); return; }
@@ -147,8 +147,11 @@ function initNoteSync() {
   window.addEventListener('pagehide', beaconFlushPendingNotes);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      beaconFlushPendingNotes();
-      persistNotes();
+      if (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) {
+        persistNotes();
+      } else {
+        beaconFlushPendingNotes();
+      }
     } else {
       persistNotes();
     }

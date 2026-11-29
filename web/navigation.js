@@ -84,7 +84,7 @@ async function popForward() {
   const here = currentAnchor();
   if (here && book) backStack.push({ ...here, bid: book.id });
   const keep = [...backStack], forward = [...forwardStack];
-  if (book?.id !== target.bid) await openBook(target.bid, true);
+  if (book?.id !== target.bid && (await openBook(target.bid, true)) === false) return;
   backStack = keep; forwardStack = forward;
   await goto(target.ch, target.off);
   updateBackBtn();
