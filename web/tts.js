@@ -295,16 +295,20 @@
         const tx = db.transaction(TTS_IDB_STORE, 'readwrite');
         const st = tx.objectStore(TTS_IDB_STORE);
         st.put({ k: cacheKey, ab, mime, ts: Date.now() });
-        const allReq = st.getAllKeys();
+        const allReq = st.getAll();
         allReq.onsuccess = () => {
-          const keys = allReq.result || [];
-          if (keys.length > TTS_IDB_MAX) {
-            const delCount = keys.length - TTS_IDB_MAX;
-            for (let i = 0; i < delCount; i++) st.delete(keys[i]);
+          const recs = allReq.result || [];
+          if (recs.length > TTS_IDB_MAX) {
+            recs.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+            const delCount = recs.length - TTS_IDB_MAX;
+            for (let i = 0; i < delCount; i++) {
+              if (recs[i]?.k && recs[i].k !== cacheKey) st.delete(recs[i].k);
+            }
           }
         };
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('TTS IDB aborted'));
       });
     } catch (err) {
       if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
@@ -695,6 +699,11 @@
     triggerHaptic(15);
     abortInflightFetches();
     const session = ++state.session;
+    state.consecutiveStreamErrs = 0;
+    try { audio.pause(); } catch { }
+    if (typeof speechSynthesis !== 'undefined') {
+      try { speechSynthesis.cancel(); } catch { }
+    }
     state.ch = targetCh;
     state.loading = true;
     state.playing = true;
@@ -720,7 +729,7 @@
     graduatedSplitAt(state.units, 0);
     if (state.mode === 'cloud-pack') {
       const ok = await playCloudPackChapter(session, 0);
-      if (!ok) startWebSpeechPipeline(session);
+      if (!ok && state.active && session === state.session) startWebSpeechPipeline(session);
     } else if (state.mode === 'stream') {
       await playCurrentStreamUnit(session, 0);
     } else {
@@ -956,7 +965,7 @@
 
   // 进入书籍页时静默预热长连接（0 Token 零消耗），点击听书瞬间省去 1.5～2.2 秒连接与模型握手！
   async function prewarmGeminiSocket() {
-    if (liveConn.prewarming || (liveConn.ws && liveConn.ws.readyState === WebSocket.OPEN)) return;
+    if (state.active || liveConn.prewarming || (liveConn.ws && liveConn.ws.readyState === WebSocket.OPEN)) return;
     const cfg = resolveStreamConfig();
     if (!cfg || cfg.kind !== 'google-gemini') return;
     const key = pickNextGoogleKey(cfg.key, false);
@@ -1323,7 +1332,12 @@
         if (cur.trim()) { pushIfSpeakable(cur); cur = ''; }
         const clauses = p.split(/(?<=[，、：,:])\s*/).filter(Boolean);
         for (const cl of clauses) {
-          if (cur && (cur.length + cl.length) > maxLen) {
+          if (cl.length > maxLen) {
+            if (cur.trim()) { pushIfSpeakable(cur); cur = ''; }
+            for (let pos = 0; pos < cl.length; pos += maxLen) {
+              pushIfSpeakable(cl.slice(pos, pos + maxLen));
+            }
+          } else if (cur && (cur.length + cl.length) > maxLen) {
             pushIfSpeakable(cur);
             cur = cl;
           } else {
@@ -1402,7 +1416,8 @@
       if (liveArt) return extractUnitsFromRoot(liveArt, true);
     }
     try {
-      const r = await fetch(`/api/book/${encodeURIComponent(bid)}/chapter/${chIdx}`);
+      const simpQuery = typeof sq === 'function' ? sq() : '';
+      const r = await fetch(`/api/book/${encodeURIComponent(bid)}/chapter/${chIdx}${simpQuery}`);
       if (!r.ok) return { units: [], paras: [] };
       const htmlStr = await r.text();
       const docTmp = new DOMParser().parseFromString(`<article>${htmlStr}</article>`, 'text/html');
@@ -2319,11 +2334,13 @@
   }
 
   function startWebSpeechPipeline(session) {
+    if (!state.active || session !== state.session) return;
     if (typeof speechSynthesis === 'undefined') {
       toast('当前浏览器不支持语音朗读');
       stopTTS();
       return;
     }
+    state.mode = 'webspeech';
     const unit = state.units[state.idx];
     if (!unit) {
       advanceChapter(session);
@@ -2371,10 +2388,16 @@
       if (hit) seekTime = hit.t || 0;
     }
 
+    audio.dataset.ttsSession = String(session);
     audio.src = pack.audioUrl;
     audio.playbackRate = effectiveSpeed();
     audio.currentTime = seekTime;
-    await audio.play();
+    try {
+      await audio.play();
+    } catch {
+      if (session === state.session) state.loading = false;
+      return false;
+    }
     if (session !== state.session || !state.active) {
       try { audio.pause(); } catch { }
       return false;
@@ -2418,6 +2441,7 @@
 
   audio.addEventListener('error', () => {
     if (!state.active || !state.playing || state.mode !== 'stream') return;
+    if (audio.dataset.ttsSession && Number(audio.dataset.ttsSession) !== state.session) return;
     const session = state.session;
     state.consecutiveStreamErrs = (state.consecutiveStreamErrs || 0) + 1;
     if (state.consecutiveStreamErrs <= 3) {
@@ -2437,6 +2461,7 @@
 
   audio.addEventListener('ended', () => {
     if (!state.active || !state.playing) return;
+    if (audio.dataset.ttsSession && Number(audio.dataset.ttsSession) !== state.session) return;
     if (sleepState.pendingFinishUnit) {
       clearSleepTimer();
       toast('定时已到，已播完当前句自动关闭', 2800);
@@ -2456,6 +2481,7 @@
       // iOS 后台关键机制：在 ended 同步事件栈内 0ms 直接无缝切入已预取的本地 Blob，不经过任何异步微任务，防止后台挂起！
       if (readyUrl) {
         highlightParagraph(nextUnit.paraEl);
+        audio.dataset.ttsSession = String(session);
         audio.src = readyUrl;
         audio.playbackRate = effectiveSpeed();
         const playRes = audio.play();
@@ -2493,6 +2519,7 @@
     try {
       const blobUrl = await fetchChunkBlobUrl(unit.text, null, true);
       if (!state.active || session !== state.session) return;
+      audio.dataset.ttsSession = String(session);
       audio.src = blobUrl;
       audio.playbackRate = effectiveSpeed();
       if (startOffsetSec > 0.15) {
@@ -2551,7 +2578,7 @@
     }
   }
 
-  async function advanceChapter(session) {
+  async function advanceChapter(session, emptySkipDepth = 0) {
     if (!state.bookSnap || !Array.isArray(state.bookSnap.spine)) { stopTTS(); return; }
     if (sleepState.mode === 'chap') {
       clearSleepTimer();
@@ -2560,8 +2587,8 @@
       return;
     }
     const nextCh = state.ch + 1;
-    if (nextCh >= state.bookSnap.spine.length) {
-      toast('已朗读至全书末尾');
+    if (nextCh >= state.bookSnap.spine.length || emptySkipDepth > 30) {
+      toast(emptySkipDepth > 30 ? '后续章节无可朗读文字' : '已朗读至全书末尾');
       stopTTS();
       return;
     }
@@ -2583,13 +2610,13 @@
     state.packParas = paras;
     state.idx = 0;
     if (!units.length) {
-      await advanceChapter(session);
+      await advanceChapter(session, emptySkipDepth + 1);
       return;
     }
     graduatedSplitAt(state.units, 0);
     if (state.mode === 'cloud-pack') {
       const ok = await playCloudPackChapter(session, 0);
-      if (!ok) startWebSpeechPipeline(session);
+      if (!ok && state.active && session === state.session) startWebSpeechPipeline(session);
     } else if (state.mode === 'stream') {
       playCurrentStreamUnit(session, 0);
     } else {
@@ -2610,6 +2637,11 @@
 
     abortInflightFetches();
     const session = ++state.session;
+    state.consecutiveStreamErrs = 0;
+    try { audio.pause(); } catch { }
+    if (typeof speechSynthesis !== 'undefined') {
+      try { speechSynthesis.cancel(); } catch { }
+    }
     state.bookSnap = snapshotBookMeta(book);
     state.active = true;
     state.playing = true;
@@ -3114,6 +3146,14 @@
         seekToChapterSecond((val / 1000) * totalDur);
       };
       progRange.addEventListener('change', commitScrub);
+      progRange.addEventListener('pointerup', () => {
+        requestAnimationFrame(() => {
+          if (state.scrubbingProg) {
+            state.scrubbingProg = false;
+            syncProgressUI();
+          }
+        });
+      }, { passive: true });
       progRange.addEventListener('pointercancel', () => {
         state.scrubbingProg = false;
         syncProgressUI();

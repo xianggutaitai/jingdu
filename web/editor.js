@@ -220,6 +220,7 @@ function initParagraphEditor() {
   $('#editClose').onclick = closeParagraphEditor;
   $('#editSave').onclick = saveParagraphEdit;
   $('#editText').addEventListener('input', () => {
+    if (!paragraphEdit) return;
     paragraphEdit.restore = null;
     $('#editVersion').value = 'current';
     rememberEditDraft(); editStatus('尚未保存，按 Ctrl+Enter 保存');
@@ -279,9 +280,11 @@ function initParagraphEditor() {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeParagraphEditor(); }
     else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); saveParagraphEdit(); }
     else if (e.key === 'Tab') {
-      const focusable = [...$('#paragraphEditor').querySelectorAll('button,textarea,select')].filter(x => !x.disabled && !x.hidden && x.getClientRects().length);
+      const focusable = [...$('#paragraphEditor').querySelectorAll('button,textarea,select,[tabindex]:not([tabindex="-1"])')].filter(x => !x.disabled && !x.hidden && x.getClientRects().length);
+      if (!focusable.length) return;
       const first = focusable[0], last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      if (!focusable.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+      else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     }
   });

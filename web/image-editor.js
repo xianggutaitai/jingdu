@@ -1,6 +1,7 @@
 'use strict';
 let imageEdit = null;
 let imageInsertionMode = false;
+let imageOpenRequest = 0;
 
 function setImageInsertionMode(on) {
   imageInsertionMode = !!on;
@@ -30,9 +31,10 @@ function fillImageVersions(detail) {
 async function openImageEditor(ch, iid) {
   if (!book || paragraphEditorOpen()) return;
   const bid = book.id;
+  const req = ++imageOpenRequest;
   try {
     const detail = await api('/api/book/'+encodeURIComponent(bid)+'/image-edit/'+ch+'/'+iid);
-    if (!book || book.id !== bid || paragraphEditorOpen()) return;
+    if (!book || book.id !== bid || req !== imageOpenRequest || paragraphEditorOpen()) return;
     clearSelTool(); closeNotePop();
     imageEdit = {bid,ch,iid,detail,restore:null,file:null,url:null,saving:false,loading:false,serial:0,focus:document.activeElement,anchor:currentAnchor()};
     setImageInsertionMode(false);
@@ -154,7 +156,10 @@ function initImageEditor() {
     ed.serial++;ed.loading=false;releaseImagePreview();ed.file=null;$('#imageEditFile').value='';
     const v=$('#imageEditVersion').value;ed.restore=v==='current'?null:+v;
     const hitImgVer = ed.detail.history.find(x=>x.revision===+v);
-    imagePreview(v==='current'?ed.detail.current:v==='0'?ed.detail.original:(hitImgVer ? hitImgVer.url : ed.detail.current));
+    imagePreview(
+      v==='current'?ed.detail.current:v==='0'?ed.detail.original:(hitImgVer ? hitImgVer.url : ed.detail.current),
+      v==='current'?'当前暂无图片，请粘贴或选择图片':'保存后将移除此插图'
+    );
     $('#imageEditSave').disabled=v==='current';imageEditStatus('已载入所选版本，点保存后才会应用。');
   };
   $('#imageEditReload').onclick=async()=>{

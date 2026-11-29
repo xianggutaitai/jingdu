@@ -441,7 +441,8 @@ function rectAtOffset(art, off) {
     while (start < L && /\s/.test(n.nodeValue[start])) start++;   // 跳过折叠空白
     if (start >= L) continue;
     const r = document.createRange();
-    try { r.setStart(n, start); r.setEnd(n, start + 1); } catch { continue; }
+    const cpLen = (n.nodeValue.codePointAt(start) || 0) > 0xffff ? 2 : 1;
+    try { r.setStart(n, start); r.setEnd(n, Math.min(L, start + cpLen)); } catch { continue; }
     const rect = r.getClientRects()[0];
     if (rect && rect.height) return rect;
   }
@@ -468,22 +469,25 @@ function trimChapters() {
   // 连续区间只从两端缩短；可见章节和前后各一章始终保留。
   while (arts.length > 1) {
     const a = arts[0];
-    if (+a.dataset.ch >= ch - 1 || a.getBoundingClientRect().bottom >= -innerHeight * 2) break;
+    if (+a.dataset.ch >= ch - 1 || a.getBoundingClientRect().bottom >= -innerHeight * 2 || a.querySelector('.tts-reading')) break;
     loadedSet.delete(+a.dataset.ch); chapterRevisions.delete(+a.dataset.ch);
     a.remove(); arts.shift();
   }
   while (arts.length > 1) {
     const a = arts[arts.length - 1];
-    if (+a.dataset.ch <= ch + 1 || a.getBoundingClientRect().top <= innerHeight * 3) break;
+    if (+a.dataset.ch <= ch + 1 || a.getBoundingClientRect().top <= innerHeight * 3 || a.querySelector('.tts-reading')) break;
     loadedSet.delete(+a.dataset.ch); chapterRevisions.delete(+a.dataset.ch);
     a.remove(); arts.pop();
   }
   firstCh = +arts[0].dataset.ch;
   lastCh = +arts[arts.length - 1].dataset.ch;
   $('#endnote').hidden = lastCh < book.spine.length - 1;
-  // 使用实际屏幕坐标差，也兼容浏览器已自动补偿滚动锚点的情况。
+  // 使用实际屏幕坐标差，也兼容浏览器已自动补偿滚动锚点的情况；同步更新 lastY 防止被误判为向上滚而弹出顶栏。
   const delta = anchor.getBoundingClientRect().top - top;
-  if (Math.abs(delta) > 0.5) window.scrollBy(0, delta);
+  if (Math.abs(delta) > 0.5) {
+    window.scrollBy(0, delta);
+    lastY = window.scrollY;
+  }
 }
 const scheduleChapterTrim = debounce(trimChapters, 180);
 
@@ -544,7 +548,7 @@ function bindArticle(a, ch) {
       const anchor = i < 0 ? '' : raw.slice(i + 1);
       const t = file ? srcMap[file] : ch;
       if (t === undefined) return toast('这个链接指向的位置不在书里');
-      if (anchor && (el.querySelector('sup') || /noteref|footnote/i.test(el.getAttribute('role') || el.className || '')) && await showFootnote(t, anchor)) return;
+      if (anchor && (el.querySelector('sup') || /fn-ref|noteref|footnote/i.test(el.getAttribute('role') || el.className || '')) && await showFootnote(t, anchor)) return;
       pushBack();
       jumpTo(t, anchor);
     });
@@ -715,7 +719,10 @@ async function prependPrev() {
     doc.insertBefore(a, doc.firstChild);
     firstCh = ch; loadedSet.add(ch);
     applyHighlights(a);
-    if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
+    if (anchor) {
+      window.scrollBy(0, anchor.getBoundingClientRect().top - top);
+      lastY = window.scrollY;
+    }
   } finally {
     if (epoch === chapterLoadEpoch) loading = false;
     scheduleChapterTrim();
@@ -805,12 +812,14 @@ let reanchored = 0;
    ⚠ 不能只看 simpMode 这个开关。它只覆盖了「存的是繁体、页面显简体」一个方向；
    反过来在简体模式下划的线存的是简体，等你关掉「简」按钮，simpMode 已经是 false，
    字面对不上就被判成失效——一关按钮，这本书的划线会整片变成「原文已变动」。 */
-const CJK_RE = /[㐀-鿿豈-﫿]/;
+const CJK_CP_RE = /[\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{2fa1f}]/u;
 function sameButForHan(a, b) {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] === b[i]) continue;
-    if (!CJK_RE.test(a[i]) || !CJK_RE.test(b[i])) return false;
+  const ca = [...a], cb = [...b];
+  if (ca.length !== cb.length) return false;
+  for (let i = 0; i < ca.length; i++) {
+    if (ca[i] === cb[i]) continue;
+    if (!CJK_CP_RE.test(ca[i]) || !CJK_CP_RE.test(cb[i])) return false;
   }
   return true;
 }
@@ -1326,7 +1335,18 @@ function currentSnippet(len = 46) {
   if (!a) return '';
   const art = artOf(a.ch);
   if (!art) return '';
-  return art.textContent.slice(a.off, a.off + len).replace(/\s+/g, ' ').trim();
+  const full = art.textContent || '';
+  let s = Math.max(0, Math.min(full.length, a.off));
+  if (s > 0 && s < full.length) {
+    const c0 = full.charCodeAt(s);
+    if (c0 >= 0xdc00 && c0 <= 0xdfff) s--;
+  }
+  let e = Math.min(full.length, s + len);
+  if (e > s && e < full.length) {
+    const c1 = full.charCodeAt(e - 1);
+    if (c1 >= 0xd800 && c1 <= 0xdbff) e++;
+  }
+  return full.slice(s, e).replace(/\s+/g, ' ').trim();
 }
 
 function toggleBookmark() {
@@ -1475,24 +1495,40 @@ $('#btnBack').onclick = () => toLibrary();
 $('#btnBackJump').onclick = popBack;
 /* 繁转简。逐字一一对应、长度不变，所以已有的划线和书签位置照旧对得上；
    重锚校验时也放宽成「长度一致即认」，免得切换后被误判成失效。 */
+let simpBusy = false;
 async function toggleSimp() {
-  if (!book || !book.trad) return;
+  if (!book || !book.trad || simpBusy) return;
+  simpBusy = true;
+  const bid = book.id;
+  const nav = readerNavigation;
   const a = currentAnchor();
   simpMode = !simpMode;
   $('#btnSimp').classList.toggle('on', simpMode);
   $('#btnSimp').title = simpMode ? '点一下还原成繁体' : '把繁体转成简体';
   try {
-    const r = await api('/api/book/' + encodeURIComponent(book.id) + sq());
-    book = r.book;
-  } catch { }
-  $('#tbTitle').textContent = book.title + (book.author ? '　·　' + book.author : '');
-  document.title = book.title + ' · 静读';
-  await renderFrom(a ? a.ch : 0);
-  if (a && a.off) { await nextFrame(); scrollToOffset(a.ch, a.off); }
-  renderToc();
-  markProgressDirty();
-  saveProgress();
-  toast(simpMode ? '已转成简体，可在 Aa 中另存简体 EPUB' : '已还原繁体',3500);
+    try {
+      const r = await api('/api/book/' + encodeURIComponent(bid) + sq());
+      if (!book || book.id !== bid || nav !== readerNavigation) return;
+      book = r.book;
+    } catch {
+      if (!book || book.id !== bid || nav !== readerNavigation) return;
+    }
+    $('#tbTitle').textContent = book.title + (book.author ? '　·　' + book.author : '');
+    document.title = book.title + ' · 静读';
+    await renderFrom(a ? a.ch : 0);
+    if (!book || book.id !== bid || nav !== readerNavigation) return;
+    if (a && a.off) {
+      await nextFrame();
+      if (!book || book.id !== bid || nav !== readerNavigation) return;
+      scrollToOffset(a.ch, a.off);
+    }
+    renderToc();
+    markProgressDirty();
+    saveProgress();
+    toast(simpMode ? '已转成简体，可在 Aa 中另存简体 EPUB' : '已还原繁体', 3500);
+  } finally {
+    simpBusy = false;
+  }
 }
 $('#btnSimp').onclick = toggleSimp;
 let simplifiedExportBusy = false;
@@ -1504,10 +1540,12 @@ $('#btnSaveSimp').onclick = async () => {
   toast('正在逐章生成简体 EPUB，大部头书籍可能需要稍等',5000);
   try {
     const response=await fetchT('/api/book/'+encodeURIComponent(bid)+'/export-simplified',{method:'POST'},600000);
-    const result=await response.json();
+    const rawTxt=await response.text();
+    let result={};
+    try{result=JSON.parse(rawTxt);}catch{result={error:'服务返回格式异常'};}
     if(!response.ok)throw new Error(result.error || '生成失败，请重试');
     toast('简体 EPUB 已保存，可下载到本机',3000);
-    modal('简体电子书已保存',`<p>已保存全书 ${result.chapters} 节，包含已保存的正文与图片修订。原书保留。</p><p>文件位置：</p><p class="muted" style="overflow-wrap:anywhere">${esc(result.path)}</p><p><a class="btn" id="downloadSimplifiedEpub" href="${esc(result.url)}" download="${esc(result.downloadName)}">下载简体 EPUB</a></p>${result.warnings.map(w=>'<p class="muted">'+esc(w)+'</p>').join('')}`);
+    modal('简体电子书已保存',`<p>已保存全书 ${result.chapters} 节，包含已保存的正文与图片修订。原书保留。</p><p>文件位置：</p><p class="muted" style="overflow-wrap:anywhere">${esc(result.path)}</p><p><a class="btn" id="downloadSimplifiedEpub" href="${esc(result.url)}" download="${esc(result.downloadName)}">下载简体 EPUB</a></p>${(result.warnings || []).map(w=>'<p class="muted">'+esc(w)+'</p>').join('')}`);
   } catch(e) {toast(e.name==='AbortError'?'生成尚未返回，请稍后到工作 / 电子书导出 / 成果查看，或重试':e.message,6500);}
   finally {simplifiedExportBusy=false;button.disabled=false;button.textContent='另存简体 EPUB';}
 };
@@ -1522,7 +1560,7 @@ $('#offRetry').onclick = async () => {
 };
 
 /* ══════════════ 图片放大 ══════════════ */
-const LB = { scale: 1, x: 0, y: 0, fit: 1, dragging: false, sx: 0, sy: 0, ptrs: new Map(), pinchDist: 0 };
+const LB = { scale: 1, x: 0, y: 0, fit: 1, dragging: false, moved: false, downX: 0, downY: 0, sx: 0, sy: 0, ptrs: new Map(), pinchDist: 0 };
 function lbApply() {
   $('#lbImg').style.transform = `translate(${LB.x}px,${LB.y}px) scale(${LB.scale})`;
 }
@@ -1545,18 +1583,21 @@ function lbFit() {
 }
 function openLightbox(src) {
   const box = $('#lightbox'), img = $('#lbImg');
-  LB.ptrs.clear(); LB.dragging = false; LB.pinchDist = 0;
+  LB.ptrs.clear(); LB.dragging = false; LB.moved = false; LB.pinchDist = 0;
   box.hidden = false;
   img.onload = lbFit;
   img.src = src;
   if (img.complete) lbFit();
 }
-function closeLightbox() { LB.ptrs.clear(); LB.dragging = false; $('#lightbox').hidden = true; $('#lbImg').src = ''; }
+function closeLightbox() { LB.ptrs.clear(); LB.dragging = false; LB.moved = false; $('#lightbox').hidden = true; $('#lbImg').removeAttribute('src'); }
 $('#lbClose').onclick = closeLightbox;
 $('#lbZoomIn').onclick = () => lbZoomAt(1.3);
 $('#lbZoomOut').onclick = () => lbZoomAt(1 / 1.3);
 $('#lbZoomReset').onclick = lbFit;
-$('#lightbox').addEventListener('click', e => { if (e.target.id === 'lightbox') closeLightbox(); });
+$('#lightbox').addEventListener('click', e => {
+  if (LB.moved) { LB.moved = false; return; }
+  if (e.target.id === 'lightbox') closeLightbox();
+});
 $('#lightbox').addEventListener('wheel', e => {
   e.preventDefault();
   lbZoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
@@ -1566,9 +1607,10 @@ $('#lightbox').addEventListener('pointerdown', e => {
   LB.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { $('#lightbox').setPointerCapture(e.pointerId); } catch {}
   if (LB.ptrs.size === 1) {
-    LB.dragging = true; LB.sx = e.clientX - LB.x; LB.sy = e.clientY - LB.y;
-  } else if (LB.ptrs.size === 2) {
-    LB.dragging = false;
+    LB.dragging = true; LB.moved = false; LB.downX = e.clientX; LB.downY = e.clientY;
+    LB.sx = e.clientX - LB.x; LB.sy = e.clientY - LB.y;
+  } else if (LB.ptrs.size >= 2) {
+    LB.dragging = false; LB.moved = true;
     const [a, b] = [...LB.ptrs.values()];
     LB.pinchDist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
   }
@@ -1577,6 +1619,7 @@ $('#lightbox').addEventListener('pointermove', e => {
   if (!LB.ptrs.has(e.pointerId)) return;
   LB.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (LB.ptrs.size === 2) {
+    LB.moved = true;
     const [a, b] = [...LB.ptrs.values()];
     const dist = Math.hypot(b.x - a.x, b.y - a.y);
     if (LB.pinchDist > 0 && dist > 0) {
@@ -1586,6 +1629,7 @@ $('#lightbox').addEventListener('pointermove', e => {
     return;
   }
   if (!LB.dragging) return;
+  if (Math.hypot(e.clientX - LB.downX, e.clientY - LB.downY) > 5) LB.moved = true;
   LB.x = e.clientX - LB.sx; LB.y = e.clientY - LB.sy; lbApply();
 });
 const lbPointerEnd = e => {
@@ -1744,7 +1788,8 @@ function nearestPage() {
 function openPageView(n) {
   const max = book.pages || 1;
   n = Math.max(1, Math.min(max, n | 0 || 1));
-  const url = '/api/book/' + encodeURIComponent(book.id) + '/page/' + n;
+  const apiBase = (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) ? './api/book/' : '/api/book/';
+  const url = apiBase + encodeURIComponent(book.id) + '/page/' + n;
   modal('原页　第 ' + n + ' / ' + max + ' 页', `
     <div style="display:flex;gap:.5em;align-items:center;margin-bottom:.9em;flex-wrap:wrap">
       <button class="btn tiny ghost" id="pgPrev" ${n <= 1 ? 'disabled' : ''}>← 上一页</button>
@@ -1771,7 +1816,11 @@ function showChromeIfTop(y) { if (y < 60) showChrome(); }
 
 /* ══════════════ 键盘 ══════════════ */
 document.addEventListener('keydown', e => {
-  if (paragraphEditorOpen() || shareCardOpen() || $('#footnotePreview').open) return;
+  if (paragraphEditorOpen()) {
+    if (e.key === 'Escape' && !$('#imageEditor')?.open) { e.preventDefault(); closeParagraphEditor(); }
+    return;
+  }
+  if (shareCardOpen() || $('#footnotePreview').open) return;
   const tag = (e.target.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable;
 
@@ -1779,6 +1828,7 @@ document.addEventListener('keydown', e => {
     if (!$('#lightbox').hidden) { closeLightbox(); return; }
     if (!$('#modal').hidden) { closeModal(); return; }
     if (!$('#notePop').hidden) { closeNotePop(); return; }
+    if (typeof imageInsertionMode !== 'undefined' && imageInsertionMode) { e.preventDefault(); setImageInsertionMode(false); return; }
     if (paragraphEditMode) { setParagraphEditMode(false); return; }
     if (anyPanelOpen()) { closePanels(); return; }
     if (H.dataset.view === 'reader') toLibrary();
@@ -1824,6 +1874,21 @@ function jumpChapter(d) {
 /* ══════════════ 打开 / 关闭书 ══════════════ */
 /* keepBack：从另一本书跳过来的，别把返回栈清掉（否则「↩返回」回不去上一本）。
    从书库点开一本书时不传，那种情况本来就该重新开始。 */
+let suppressHashRoute = 0;
+function setLocationHashQuiet(nextHash) {
+  const cur = location.hash || '';
+  const normNext = nextHash || '';
+  if (cur === normNext || (cur === '#' && normNext === '')) return;
+  suppressHashRoute++;
+  if (!normNext) {
+    history.pushState(null, '', location.pathname + location.search);
+    suppressHashRoute = Math.max(0, suppressHashRoute - 1);
+  } else {
+    location.hash = normNext;
+    setTimeout(() => { suppressHashRoute = Math.max(0, suppressHashRoute - 1); }, 0);
+  }
+}
+
 async function openBook(id, keepBack) {
   if (closeBookCleanupT) {
     clearTimeout(closeBookCleanupT);
@@ -1925,7 +1990,7 @@ async function openBook(id, keepBack) {
   showChrome();
   if (book.note) setTimeout(() => toast(book.note, 6000), 500);
   if (book.editWarnings?.length) setTimeout(() => toast(book.editWarnings[0] + '；点改文 → 修订记录查看', 8000), 600);
-  location.hash = '#/book/' + encodeURIComponent(id);
+  setLocationHashQuiet('#/book/' + encodeURIComponent(id));
   return true;
   } catch (err) {
     $('#library').classList.remove('shelf-leaving');
@@ -1984,12 +2049,13 @@ function toLibrary() {
   $('#modal').hidden = true;
   $('#modalBody').replaceChildren();
   for (const id of ['tocList', 'noteList', 'searchList']) $('#' + id).replaceChildren();
-  location.hash = '';
+  setLocationHashQuiet('');
   S = { ...defaultReadingSettings };
   applySettings();
   updateNoteSaveStatus();
   const returnPosition = { ...libraryViewState };
   loadLibrary().then(() => {
+    if (H.dataset.view !== 'library') return;
     libraryViewState = returnPosition;
     restoreLibraryScroll();
     if (closingBid && allowMotion && typeof CSS !== 'undefined' && CSS.escape) {
@@ -1999,7 +2065,7 @@ function toLibrary() {
         setTimeout(() => closedCard.classList.remove('just-closed'), 420);
       }
     }
-  });
+  }).catch(() => {});
 }
 
 /* ══════════════ 多选 ══════════════ */
@@ -2055,15 +2121,18 @@ async function delPicked() {
   if (!picked.size) return;
   if (!confirm(`把选中的 ${picked.size} 本书移到回收站？\n\n`
     + `笔记会保留：以后重新导入同一本，划线批注会自动接回来。\n回收站里 30 天后自动清理，期间随时可以恢复。`)) return;
-  const r = await api('/api/books/trash', { method: 'POST', body: JSON.stringify({ ids: [...picked] }) });
-  setPicking(false);
-  await loadLibrary();
-  if (r.failed) {
-    // 挪不动的书原样留在书库里，必须说出来——不能让人以为删干净了
-    toast(`已移到回收站 ${r.removed} 本；有 ${r.failed} 本挪不动（文件被别的程序占用），`
-      + `还在书库里，过会儿再试`, 6000);
-  } else {
-    toast('已移到回收站 ' + r.removed + ' 本');
+  try {
+    const r = await api('/api/books/trash', { method: 'POST', body: JSON.stringify({ ids: [...picked] }) });
+    setPicking(false);
+    await loadLibrary();
+    if (r.failed) {
+      toast(`已移到回收站 ${r.removed} 本；有 ${r.failed} 本挪不动（文件被别的程序占用），`
+        + `还在书库里，过会儿再试`, 6000);
+    } else {
+      toast('已移到回收站 ' + r.removed + ' 本');
+    }
+  } catch (e) {
+    toast(e.message, 4500);
   }
 }
 
@@ -2206,10 +2275,16 @@ $('#grid').onclick = e => {
     return;
   }
   if (e.target.classList.contains('more')) { e.stopPropagation(); relinkMenu(b); return; }
-  openBook(b.id);
+  openBook(b.id).catch(err => toast(err.message, 4500));
 };
 
 function renderLibrary() {
+  if (picked.size) {
+    const validIds = new Set(libraryCache.map(x => x.id));
+    for (const pid of [...picked]) {
+      if (!validIds.has(pid)) picked.delete(pid);
+    }
+  }
   const filters = JSON.stringify([$('#libSearch').value, $('#kindFilter').value, $('#libSort').value]);
   if (lastLibraryFilters !== null && lastLibraryFilters !== filters) libraryShownCount = libraryBatchSize;
   lastLibraryFilters = filters;
@@ -2437,7 +2512,7 @@ async function followJob(jobId, openWhenDone) {
       toast('导入完成');
       if (openWhenDone) {
         const first = j.results.find(r => r.ok);
-        if (first) openBook(first.id);
+        if (first) openBook(first.id).catch(err => toast(err.message, 4500));
         else toast('这本没能导进来，看上面的原因', 4000);
       }
     } else setTimeout(tick, 400);
@@ -2554,6 +2629,18 @@ initShareCard();
     followJob(job, true);
     return;
   }
+
+  window.addEventListener('hashchange', () => {
+    if (suppressHashRoute > 0) { suppressHashRoute = Math.max(0, suppressHashRoute - 1); return; }
+    const hm = (location.hash || '').match(/^#\/book\/(.+)$/);
+    if (hm) {
+      let targetId = '';
+      try { targetId = decodeURIComponent(hm[1]); } catch { return; }
+      if (targetId && (!book || book.id !== targetId)) openBook(targetId).catch(() => {});
+    } else if (H.dataset.view === 'reader') {
+      toLibrary();
+    }
+  });
 
   const m = location.hash.match(/^#\/book\/(.+)$/);
   if (m) { try { await openBook(decodeURIComponent(m[1])); } catch { } }

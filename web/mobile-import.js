@@ -284,26 +284,40 @@
       } else if (/^[a-z][a-z0-9+.-]*:/i.test(normHref)) {
         a.removeAttribute('href');
       } else {
-        const resolved = resolveInternalLink(href);
-        a.setAttribute('data-x', resolved);
-        a.setAttribute('href', '#' + resolved);
+        const resolved = String(resolveInternalLink(href) || '').replace(/^#+/, '');
+        if (resolved) {
+          a.setAttribute('data-x', resolved);
+          a.setAttribute('href', '#' + resolved);
+        } else {
+          a.removeAttribute('href');
+        }
       }
     });
 
-    const allowedAttrs = new Set(['id', 'src', 'href', 'data-x', 'alt', 'colspan', 'rowspan', 'class']);
+    const allowedAttrs = new Set(['id', 'src', 'href', 'data-x', 'data-p', 'alt', 'colspan', 'rowspan', 'class', 'target', 'rel', 'role', 'loading']);
+    const allowedClasses = new Set(['fn-ref', 'pg', 'scanpage']);
     body.querySelectorAll('*').forEach(el => {
       const tagLower = el.tagName.toLowerCase();
       for (const attr of [...el.attributes]) {
         const nm = attr.name.toLowerCase();
-        if (nm === 'epub:type' && /noteref|footnote|rearnote/i.test(attr.value)) {
+        if ((nm === 'epub:type' || nm === 'role') && /noteref|footnote|rearnote/i.test(attr.value)) {
           el.classList.add('fn-ref');
+          if (tagLower === 'a') el.setAttribute('role', 'doc-noteref');
         }
-        if (!allowedAttrs.has(nm) || (nm === 'href' && tagLower !== 'a') || (nm === 'src' && tagLower !== 'img')) {
+        if (
+          !allowedAttrs.has(nm) ||
+          (nm === 'href' && tagLower !== 'a') ||
+          ((nm === 'target' || nm === 'rel') && tagLower !== 'a') ||
+          (nm === 'src' && tagLower !== 'img') ||
+          (nm === 'data-p' && !/^\d+$/.test(attr.value))
+        ) {
           el.removeAttribute(attr.name);
         }
       }
-      if (el.className && el.className !== 'fn-ref' && el.className !== 'pg' && el.className !== 'scanpage') {
-        el.removeAttribute('class');
+      if (el.hasAttribute('class')) {
+        const kept = [...el.classList].filter(c => allowedClasses.has(c));
+        if (kept.length) el.className = kept.join(' ');
+        else el.removeAttribute('class');
       }
     });
 
@@ -1065,7 +1079,7 @@
         const wcum = [];
         let wacc = 0;
         for (const s of spineMeta) { wcum.push(wacc); wacc += s.chars + (s.imgs || 0) * 700; }
-        const allText = parsed.chapters.map(c => c.text || '').join('\n\n');
+        const allText = parsed.chapters.map(c => c.text || '').join('');
         const isTrad = detectTraditional(allText);
 
         const bookObj = {

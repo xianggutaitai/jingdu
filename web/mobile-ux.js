@@ -638,7 +638,7 @@
             const exists = libraryCache.find(x => x.id === resumeBid);
             const cachedOk = typeof window.isMobileBookCached === 'function' ? window.isMobileBookCached(resumeBid) : true;
             if (exists && cachedOk && typeof openBook === 'function') {
-              openBook(resumeBid);
+              openBook(resumeBid).catch(() => {});
             }
           }
         }, 120);
@@ -735,7 +735,7 @@
     const readBtn = document.getElementById('bsReadNow');
     if (readBtn) readBtn.onclick = () => {
       closeModal();
-      openBook(b.id);
+      openBook(b.id).catch(err => toast(err.message, 4000));
     };
 
     const pinBtn = document.getElementById('bsTogglePin');

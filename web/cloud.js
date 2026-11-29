@@ -419,12 +419,18 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     const body = doc.body;
     if (!body) return '';
     body.querySelectorAll('script, style, link, meta, title, head, base, area, template, math, svg, foreignObject, iframe, object, embed, applet, form, noscript').forEach(el => el.remove());
-    const allowedAttrs = new Set(['id', 'src', 'href', 'data-x', 'alt', 'colspan', 'rowspan', 'class', 'target', 'rel']);
+    const allowedAttrs = new Set(['id', 'src', 'href', 'data-x', 'data-p', 'alt', 'colspan', 'rowspan', 'class', 'target', 'rel', 'role', 'loading']);
     body.querySelectorAll('*').forEach(el => {
       const tag = el.tagName.toLowerCase();
       for (const attr of [...el.attributes]) {
         const nm = attr.name.toLowerCase();
-        if (!allowedAttrs.has(nm) || (nm === 'href' && tag !== 'a') || (nm === 'src' && tag !== 'img')) {
+        if (
+          !allowedAttrs.has(nm) ||
+          (nm === 'href' && tag !== 'a') ||
+          ((nm === 'target' || nm === 'rel') && tag !== 'a') ||
+          (nm === 'src' && tag !== 'img') ||
+          (nm === 'data-p' && !/^\d+$/.test(attr.value))
+        ) {
           el.removeAttribute(attr.name);
         }
       }
@@ -1276,20 +1282,28 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         return !!(rFile && remoteSig && remoteSig !== cloudRuntime.syncedNoteHashes[bid]);
       });
 
-      // 5a. 先处理手机本地有新划线的书（合并后写回云盘）
+      // 5a. 先处理手机本地有新划线的书（合并后写回云盘；若拉取云端旧笔记网络失败则本轮跳过上传，绝不用空对象冲掉云端笔记）
       const syncedDirtyBids = [];
       for (const bid of dirtyList) {
         const fname = `note.${bid}.json`;
         const rFile = filesMap.get(fname);
+        let pullFailed = false;
         let localNotes = await withNoteLock(bid, async () => {
           let curN = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
           if (rFile) {
-            const remoteNotes = await driveDownloadJson(rFile.id).catch(() => ({ items: [], deleted: [] }));
-            curN = mergeNoteObjects(curN, remoteNotes);
-            await idbSet('notes', bid, curN);
+            try {
+              const remoteNotes = await driveDownloadJson(rFile.id);
+              if (remoteNotes) {
+                curN = mergeNoteObjects(curN, remoteNotes);
+                await idbSet('notes', bid, curN);
+              }
+            } catch {
+              pullFailed = true;
+            }
           }
           return curN;
         });
+        if (pullFailed) continue;
         const cachedBookMeta = await idbGet('books', bid).catch(() => null);
         const noteRev = cachedBookMeta?.contentRevision ?? (st.books.find(x => x.id === bid)?.contentRevision || 0);
         if (localNotes.items?.length || localNotes.deleted?.length || rFile) {
@@ -1320,20 +1334,43 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       }
       st.notesIndex = rNotesIdx;
 
-      // 6. 若手机端有进度/笔记/置顶变更，写回前再重读一次云端最新 state.json 合并，杜绝并发覆盖
+      // 6. 若手机端有进度/笔记/置顶变更，写回前再重读一次云端最新 state.json 全字段合并，杜绝并发覆盖
       if (needPushState && (st.books.length || remoteStateFile)) {
         cloudRuntime.phase = '正在写回阅读进度…';
         updateCloudHeaderBadge();
         if (remoteStateFile?.id) {
           const freshRemote = await driveDownloadJson(remoteStateFile.id).catch(() => null);
           if (freshRemote && typeof freshRemote === 'object') {
+            if (Array.isArray(freshRemote.books)) {
+              const curPending = (st.books || []).filter(b => b && b.mobilePendingUpload);
+              const freshMap = new Map(freshRemote.books.map(b => [b.id, b]));
+              const nextCatalog = [...freshRemote.books];
+              for (const lb of curPending) {
+                if (!freshMap.has(lb.id)) nextCatalog.unshift(lb);
+              }
+              for (const curB of (st.books || [])) {
+                if (curB && !curB.mobilePendingUpload && curB.bundleFileId && !freshMap.has(curB.id)) {
+                  nextCatalog.unshift(curB);
+                }
+              }
+              st.books = nextCatalog;
+            }
+            if (freshRemote.covers?.fileId) st.covers = freshRemote.covers;
             for (const [pbid, rp] of Object.entries(freshRemote.progress || {})) {
               const lp = st.progress[pbid];
               if (!lp || normSec(rp.ts) > normSec(lp.ts) + 0.001) st.progress[pbid] = { ...rp, ts: normSec(rp.ts) };
             }
+            for (const [pbid, rpf] of Object.entries(freshRemote.preferences || {})) {
+              const cleanR = sanitizePinPref(rpf);
+              const cleanL = sanitizePinPref(st.preferences[pbid]);
+              if (cleanR && (!cleanL || cleanR._mt > cleanL._mt)) st.preferences[pbid] = cleanR;
+            }
             for (const [nbid, rn] of Object.entries(freshRemote.notesIndex || {})) {
               const ln = st.notesIndex[nbid];
               if (!ln || Number(rn?.updatedAt || 0) > Number(ln?.updatedAt || 0)) st.notesIndex[nbid] = rn;
+            }
+            if (freshRemote.ttsConfig && (!st.ttsConfig || (freshRemote.ttsConfig._mt || 0) > (st.ttsConfig._mt || 0))) {
+              st.ttsConfig = freshRemote.ttsConfig;
             }
           }
         }
@@ -1490,13 +1527,28 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
+  function parseRawQueryTokens(q) {
+    const re = /"([^"]+)"|“([^”]+)”|([^\s"“”]+)/g;
+    const out = [];
+    const seen = new Set();
+    let m;
+    while ((m = re.exec((q || '').trim()))) {
+      const tok = (m[1] || m[2] || m[3] || '').trim();
+      if (!tok || seen.has(tok)) continue;
+      seen.add(tok);
+      out.push(tok);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
   async function localSearchSingleBook(bid, query, { simp = false, offset = 0, limit = 60, chapter = null, caseSensitive = false } = {}) {
     await ensureT2SLoaded();
     const bookObj = await idbGet('books', bid).catch(() => null);
     const txtObj = await idbGet('texts', bid).catch(() => null);
     if (!bookObj || !txtObj || !txtObj.text) return { hits: [], total: 0 };
 
-    const terms = (typeof parseSearchTerms === 'function') ? parseSearchTerms(query) : [query.trim()].filter(Boolean);
+    const terms = parseRawQueryTokens(query);
     if (!terms.length) return { hits: [], total: 0 };
 
     const t0 = txtObj.text;
@@ -1506,7 +1558,13 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     const u16cum = txtObj.u16cum || [0];
     const spine = bookObj.spine || [];
     const flags = caseSensitive ? 'g' : 'gi';
-    const pats = terms.map(term => new RegExp(escapeRegExp(fold ? cloudToSimp(term) : term), flags));
+    const pats = terms.map(term => {
+      if (fold) return new RegExp(escapeRegExp(cloudToSimp(term)), flags);
+      const sTerm = cloudToSimp(term);
+      return sTerm !== term
+        ? new RegExp(`${escapeRegExp(term)}|${escapeRegExp(sTerm)}`, flags)
+        : new RegExp(escapeRegExp(term), flags);
+    });
 
     const findChap = pos => {
       let lo = 0, hi = u16cum.length - 1;
@@ -1722,20 +1780,27 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       return jsonResponse({ ok: true, pinned: want, count: ids.length });
     }
 
+    if (parts.length === 2 && parts[0] === 'books' && parts[1] === 'trash') {
+      return jsonResponse({ error: '为保护数据安全，批量删书请在电脑端静读操作（移入回收站后会自动同步）' }, 403);
+    }
+
     if (parts[0] === 'notes' && (parts[1] === 'search' || parts.length === 1)) {
       await ensureT2SLoaded();
       await ensureLocalStateLoaded();
       const q = qs.get('q') || '';
       const cols = new Set((qs.get('colors') || '').split(',').filter(Boolean));
-      const terms = (typeof parseSearchTerms === 'function') ? parseSearchTerms(q) : [];
+      const terms = parseRawQueryTokens(q).map(tok => cloudToSimp(tok).toLowerCase());
       const out = [];
       for (const b of (cloudRuntime.state.books || [])) {
         let noteObj = await idbGet('notes', b.id).catch(() => null);
         // 若云端登记这本书有笔记但本机尚未拉取，在线时即时补拉一次
         const rIdx = cloudRuntime.state.notesIndex?.[b.id];
         if (!noteObj && rIdx?.fileId && navigator.onLine && cloudRuntime.auth) {
-          noteObj = await driveDownloadJson(rIdx.fileId).catch(() => null);
-          if (noteObj) await idbSet('notes', b.id, noteObj);
+          noteObj = await withNoteLock(b.id, async () => {
+            const dl = await driveDownloadJson(rIdx.fileId).catch(() => null);
+            if (dl) await idbSet('notes', b.id, dl);
+            return dl;
+          });
         }
         let items = (noteObj?.items || []).filter(i => !i.mark);
         if (terms.length) {
@@ -1769,7 +1834,15 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       const blocks = [];
       let total = 0, bookCnt = 0;
       for (const b of (cloudRuntime.state.books || [])) {
-        const noteObj = await idbGet('notes', b.id).catch(() => null);
+        let noteObj = await idbGet('notes', b.id).catch(() => null);
+        const rIdx = cloudRuntime.state.notesIndex?.[b.id];
+        if (!noteObj && rIdx?.fileId && navigator.onLine && cloudRuntime.auth) {
+          noteObj = await withNoteLock(b.id, async () => {
+            const dl = await driveDownloadJson(rIdx.fileId).catch(() => null);
+            if (dl) await idbSet('notes', b.id, dl);
+            return dl;
+          });
+        }
         const items = (noteObj?.items || []).filter(i => !i.mark)
           .sort((a, z) => (a.ch || 0) - (z.ch || 0) || (a.start || 0) - (z.start || 0));
         if (!items.length) continue;
@@ -1815,7 +1888,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       return jsonResponse({ pages: 0, inbox: 0, exports: 0, trash: 0, mem: 0, freed: 0, ok: true });
     }
 
-    if (parts[0] === 'trash') {
+    if (method === 'GET' && parts.length === 1 && parts[0] === 'trash') {
       return jsonResponse({ items: [] });
     }
 
@@ -1889,7 +1962,13 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
       if (rest[0] === 'notes') {
         if (method === 'GET') {
           const n = (await idbGet('notes', bid).catch(() => null)) || { items: [], deleted: [] };
-          return jsonResponse(n);
+          const cachedB = await idbGet('books', bid).catch(() => null);
+          const catB = (cloudRuntime.state.books || []).find(x => x.id === bid);
+          return jsonResponse({
+            items: n.items || [],
+            deleted: n.deleted || [],
+            contentRevision: cachedB?.contentRevision ?? catB?.contentRevision ?? (n.contentRevision || 0)
+          });
         }
         const incoming = await parseBody();
         const merged = await withNoteLock(bid, async () => {
@@ -1967,6 +2046,28 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
           caseSensitive: qs.get('case') === '1'
         });
         return jsonResponse(res);
+      }
+
+      if (method === 'POST' && rest[0] === 'rename') {
+        const d = await parseBody();
+        const nextTitle = String(d.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+        if (!nextTitle) return jsonResponse({ error: '书名不能为空' }, 400);
+        const nextAuthor = 'author' in d ? String(d.author || '').replace(/\s+/g, ' ').trim().slice(0, 100) : undefined;
+        const catB = (cloudRuntime.state.books || []).find(x => x.id === bid);
+        if (catB) {
+          catB.title = nextTitle;
+          if (nextAuthor !== undefined) catB.author = nextAuthor;
+          cloudRuntime.dirtyState = true;
+          await persistLocalState();
+          scheduleCloudSync(2500);
+        }
+        const cachedB = await idbGet('books', bid).catch(() => null);
+        if (cachedB) {
+          cachedB.title = nextTitle;
+          if (nextAuthor !== undefined) cachedB.author = nextAuthor;
+          await idbSet('books', bid, cachedB).catch(() => {});
+        }
+        return jsonResponse({ ok: true, title: nextTitle, author: nextAuthor ?? (catB?.author || cachedB?.author || '') });
       }
 
       if (rest[0] === 'export') {
@@ -2652,7 +2753,7 @@ const IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
 
   window.saveImportedBookToStandalone = async ({ bid, bookObj, chapters, allText, resBlobs, coverThumb }) => {
     await ensureLocalStateLoaded();
-    const u16cum = computeU16Cum(allText || '', bookObj.cum || [0]);
+    const u16cum = Array.isArray(bookObj.cum) ? [...bookObj.cum] : computeU16Cum(allText || '', [0]);
     const db = await openCloudDB();
     if (db) {
       await new Promise((res, rej) => {
