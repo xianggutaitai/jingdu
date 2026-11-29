@@ -80,6 +80,8 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     dirtyState: false,
     dirtyNotes: new Set(),
     syncedNoteHashes: {},
+    syncedNoteMd5s: {},
+    lastStateMd5: '',
     syncing: false,
     lastSyncAt: 0,
     lastError: '',
@@ -398,6 +400,26 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     return delSet.size;
   }
 
+  async function evictSingleBookCacheFromStandalone(bid) {
+    await ensureLocalStateLoaded();
+    const sBid = String(bid || '').trim();
+    if (!sBid) return { ok: false };
+    const catB = (cloudRuntime.state?.books || []).find(x => x.id === sBid);
+    if (catB?.mobilePendingUpload && !catB?.bundleFileId) {
+      throw new Error('本书刚导入尚未同步至云盘，暂不能清理本机缓存');
+    }
+    cloudRuntime.cachedBookSet.delete(sBid);
+    // 保留几 KB 的书封缩略图 (removeCover = false)，只清理大体积章节正文、插图、全文索引与音频缓存
+    await idbRemoveSingleBook(sBid, false).catch(() => {});
+    for (const [ak, au] of [...audioBlobUrlCache.entries()]) {
+      if (String(ak).startsWith(sBid + '/')) {
+        try { URL.revokeObjectURL(au); } catch { }
+        audioBlobUrlCache.delete(ak);
+      }
+    }
+    return { ok: true };
+  }
+
   async function ensureLocalStateLoaded() {
     if (cloudRuntime.state) return cloudRuntime.state;
     const saved = await idbGet('kv', 'state').catch(() => null);
@@ -471,6 +493,8 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
       cloudRuntime.dirtyState = !!dirtyMeta.dirtyState;
       cloudRuntime.dirtyNotes = new Set(dirtyMeta.dirtyNotes || []);
       cloudRuntime.syncedNoteHashes = dirtyMeta.syncedNoteHashes || {};
+      cloudRuntime.syncedNoteMd5s = dirtyMeta.syncedNoteMd5s || {};
+      cloudRuntime.lastStateMd5 = dirtyMeta.lastStateMd5 || '';
       cloudRuntime.lastSyncAt = dirtyMeta.lastSyncAt || 0;
     }
     const [cachedKeys] = await Promise.all([
@@ -488,6 +512,8 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
       dirtyState: cloudRuntime.dirtyState,
       dirtyNotes: [...cloudRuntime.dirtyNotes],
       syncedNoteHashes: cloudRuntime.syncedNoteHashes,
+      syncedNoteMd5s: cloudRuntime.syncedNoteMd5s,
+      lastStateMd5: cloudRuntime.lastStateMd5 || '',
       lastSyncAt: cloudRuntime.lastSyncAt
     });
   }
@@ -531,6 +557,37 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
         driveDownloadBinary(earlyCovFile.id, Number(earlyCovFile.size || 0)).then(async buf => {
           await unpackCoversBundle(buf, cloudRuntime.state?.covers?.hash || 'ok', earlyCovFile.md5Checksum || '');
         }).catch(() => {});
+      }
+
+      // MD5 短路跳过：当云端 state.json 与全部笔记 MD5 均未变、且手机本机无任何待上传改动时，直接免下载返回
+      const rStateMd5 = remoteStateFile?.md5Checksum || '';
+      const hasPendingImport = (cloudRuntime.state?.books || []).some(b => b?.mobilePendingUpload);
+      if (
+        rStateMd5 &&
+        rStateMd5 === cloudRuntime.lastStateMd5 &&
+        !cloudRuntime.dirtyState &&
+        cloudRuntime.dirtyNotes.size === 0 &&
+        !hasPendingImport &&
+        !earlyCoversStarted &&
+        (cloudRuntime.state?.books || []).length > 0
+      ) {
+        let allNotesMatch = true;
+        for (const [fname, fmeta] of filesMap.entries()) {
+          if (fname.startsWith('note.') && fname.endsWith('.json')) {
+            const nbid = fname.slice(5, -5);
+            if (fmeta.md5Checksum && cloudRuntime.syncedNoteMd5s?.[nbid] !== fmeta.md5Checksum) {
+              allNotesMatch = false;
+              break;
+            }
+          }
+        }
+        if (allNotesMatch) {
+          cloudRuntime.lastSyncAt = Date.now();
+          cloudRuntime.phase = '已同步';
+          await persistLocalState();
+          if (!silent && typeof toast === 'function') toast('云端同步完成');
+          return { ok: true, shortCircuit: true };
+        }
       }
 
       setSyncStep(85, '[3/3] 已连接云盘 · 正在同步书架清单…');
@@ -769,6 +826,7 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
           const cnt = (localNotes.items || []).filter(i => !i.mark).length;
           rNotesIdx[bid] = { fileId: upInfo.id, hash: mergedHash, count: cnt, updatedAt: Date.now() };
           cloudRuntime.syncedNoteHashes[bid] = mergedHash;
+          if (upInfo?.md5Checksum) cloudRuntime.syncedNoteMd5s[bid] = upInfo.md5Checksum;
           needPushState = true;
           cloudRuntime.dirtyState = true;
         }
@@ -857,8 +915,19 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
           deletedBooks: st.deletedBooks || {},
           ...(st.ttsConfig ? { ttsConfig: st.ttsConfig } : {})
         };
-        await driveUploadJson(auth.fid, 'state.json', nextState, remoteStateFile?.id);
+        const upStateRes = await driveUploadJson(auth.fid, 'state.json', nextState, remoteStateFile?.id);
+        cloudRuntime.lastStateMd5 = upStateRes?.md5Checksum || '';
         cloudRuntime.dirtyState = false;
+      } else if (remoteStateFile?.md5Checksum) {
+        cloudRuntime.lastStateMd5 = remoteStateFile.md5Checksum;
+      }
+      for (const [fname, fmeta] of filesMap.entries()) {
+        if (fname.startsWith('note.') && fname.endsWith('.json')) {
+          const nbid = fname.slice(5, -5);
+          if (!pullList.includes(nbid) && fmeta.md5Checksum) {
+            cloudRuntime.syncedNoteMd5s[nbid] = fmeta.md5Checksum;
+          }
+        }
       }
       for (const bid of syncedDirtyBids) cloudRuntime.dirtyNotes.delete(bid);
 
@@ -895,6 +964,7 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
                 await idbSet('notes', bid, merged);
               });
               cloudRuntime.syncedNoteHashes[bid] = rIdx.hash || rFile.md5Checksum || 'synced';
+              if (rFile.md5Checksum) cloudRuntime.syncedNoteMd5s[bid] = rFile.md5Checksum;
             }));
           }
           await persistLocalState();
@@ -1179,6 +1249,7 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
         pinned: !!pf.pinned,
         pinnedAt: normSec(pf.pinnedAt),
         cached: cloudRuntime.cachedBookSet.has(bid),
+        mobilePendingUpload: !!(b.mobilePendingUpload && !b.bundleFileId),
         bundleSize: b.bundleSize || 0
       });
     }
@@ -1529,6 +1600,15 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
           caseSensitive: qs.get('case') === '1'
         });
         return jsonResponse(res);
+      }
+
+      if (method === 'POST' && rest[0] === 'uncache' && rest.length === 1) {
+        try {
+          await evictSingleBookCacheFromStandalone(bid);
+          return jsonResponse({ ok: true });
+        } catch (err) {
+          return jsonResponse({ error: err.message || '清理缓存失败' }, 409);
+        }
       }
 
       if (method === 'POST' && rest[0] === 'rename') {

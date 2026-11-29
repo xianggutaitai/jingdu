@@ -701,12 +701,13 @@ window.IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     const db = await openCloudDB();
     if (!db) return;
     const stores = removeCover
-      ? ['books', 'chapters', 'assets', 'texts', 'covers']
-      : ['books', 'chapters', 'assets', 'texts'];
+      ? ['books', 'chapters', 'assets', 'texts', 'covers', 'kv']
+      : ['books', 'chapters', 'assets', 'texts', 'kv'];
     await new Promise((res, rej) => {
       const tx = db.transaction(stores, 'readwrite');
       tx.objectStore('books').delete(sBid);
       tx.objectStore('texts').delete(sBid);
+      tx.objectStore('kv').delete('audioHash:' + sBid);
       if (removeCover) tx.objectStore('covers').delete(sBid);
       const delPrefix = (stName, prefix) => {
         const st = tx.objectStore(stName);

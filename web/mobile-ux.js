@@ -613,11 +613,15 @@
       }, true);
     }
 
+    let enteredReaderOnce = false;
     new MutationObserver(() => {
       if (H.dataset.view === 'reader' && book?.id) {
+        enteredReaderOnce = true;
         try { localStorage.setItem(ACTIVE_BOOK_KEY, book.id); } catch { }
         setTimeout(updateMobileImmersiveHud, 80);
         setTimeout(updateMobileImmersiveHud, 450);
+      } else if (enteredReaderOnce && H.dataset.view === 'library') {
+        try { localStorage.removeItem(ACTIVE_BOOK_KEY); } catch { }
       }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-view'] });
 
@@ -712,6 +716,7 @@
     const progTxt = b.progress > 0 ? `已读 ${b.progress}%` : '未读';
     const isStandalone = typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE;
     const isCached = typeof window.isMobileBookCached === 'function' ? window.isMobileBookCached(b.id) : !!b.cached;
+    const canEvictCache = isStandalone && isCached && !b.mobilePendingUpload;
 
     modal('', `
       <div class="book-sheet-meta" id="bsHeaderOpen" role="button" tabindex="0">
@@ -737,6 +742,11 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3"/></svg>
           <span>修改书名</span>
         </button>
+        ${canEvictCache ? `
+        <button type="button" class="wx-sheet-item" id="bsUncacheBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.2 3.6l-4.1 5.6M9.4 7.6l6.8 5M9.4 7.6l-4.7 6a1.5 1.5 0 0 0 .3 2.2l4.5 3.3a1.5 1.5 0 0 0 2.2-.3l4.5-6.2M7.1 16.5l2-2.5M9.5 18.3l2-2.5"/></svg>
+          <span>清理离线缓存</span>
+        </button>` : ''}
         <button type="button" class="wx-sheet-item danger" id="bsDeleteBtn">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 3.5h5M6.5 7l.9 12a1.6 1.6 0 0 0 1.6 1.5h6a1.6 1.6 0 0 0 1.6-1.5L17.5 7"/></svg>
           <span>删除</span>
@@ -828,6 +838,23 @@
     const renameSave = document.getElementById('bsRenameSave');
     if (renameSave) renameSave.onclick = doSaveRename;
     if (titleInput) titleInput.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doSaveRename(); } };
+
+    const uncacheBtn = document.getElementById('bsUncacheBtn');
+    if (uncacheBtn) uncacheBtn.onclick = async () => {
+      uncacheBtn.disabled = true;
+      try {
+        await api('/api/book/' + encodeURIComponent(b.id) + '/uncache', { method: 'POST', body: '{}' });
+        try {
+          if (localStorage.getItem(ACTIVE_BOOK_KEY) === b.id) localStorage.removeItem(ACTIVE_BOOK_KEY);
+        } catch { }
+        closeModal();
+        await loadLibrary();
+        toast('已清理本书离线缓存');
+      } catch (err) {
+        uncacheBtn.disabled = false;
+        toast(err.message || '清理失败', 4000);
+      }
+    };
 
     const delBtn = document.getElementById('bsDeleteBtn');
     if (delBtn && mainList && deletePanel) {

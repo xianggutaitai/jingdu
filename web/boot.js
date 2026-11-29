@@ -7,7 +7,7 @@
 'use strict';
 
 (() => {
-  const VER = '29';
+  const VER = '30';
   const isStandalone = !!window.JINGDU_CLOUD_ONLY ||
     document.querySelector('meta[name="jingdu-cloud-only"]')?.content === '1';
   window.IS_CLOUD_STANDALONE = isStandalone;
