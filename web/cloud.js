@@ -11,7 +11,8 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     AUTH_LS_KEY, OAUTH_TOKEN_URL, DRIVE_API_BASE, DRIVE_UPLOAD_BASE,
     GAN_KEEP, SIMP_FIX, rawFetch, normSec, normMs, fmtTime, fmtMB,
     ensureT2SLoaded, getT2SRawPayload, cloudToSimp, cloudSimpHtml,
-    openCloudDB, idbGet, idbSet, idbGetAllKeys, idbClearBooksOnly, idbClearCoversOnly, idbRemoveSingleBook,
+    openCloudDB, idbGet, idbSet, idbHasKey, idbGetAllKeys, getVerifiedCachedBookSet,
+    idbClearBooksOnly, idbClearCoversOnly, idbRemoveSingleBook,
     withNoteLock, coverUrlMap, blobUrlCache, registerCoverBlob, preloadAllCoversFromIDB,
     gzipBytes, packJdbkBuffer, sha256HexShort, gunzipBytes, sanitizeStandaloneChapterHtml,
     parseJdbkBuffer, computeU16Cum, unpackCoversBundle, unpackBookBundle,
@@ -497,11 +498,11 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
       cloudRuntime.lastStateMd5 = dirtyMeta.lastStateMd5 || '';
       cloudRuntime.lastSyncAt = dirtyMeta.lastSyncAt || 0;
     }
-    const [cachedKeys] = await Promise.all([
-      idbGetAllKeys('books').catch(() => []),
+    const [verifiedSet] = await Promise.all([
+      getVerifiedCachedBookSet().catch(() => new Set()),
       preloadAllCoversFromIDB()
     ]);
-    cloudRuntime.cachedBookSet = new Set(cachedKeys.map(String));
+    cloudRuntime.cachedBookSet = verifiedSet instanceof Set ? verifiedSet : new Set(verifiedSet);
     return cloudRuntime.state;
   }
 
@@ -697,6 +698,12 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
             lb.bundleHash = built.bundleHash;
             lb.bundleSize = built.pakBytes.byteLength;
             delete lb.mobilePendingUpload;
+            const localSavedB = await idbGet('books', lb.id).catch(() => null);
+            if (localSavedB) {
+              localSavedB.bundleHash = built.bundleHash;
+              localSavedB.bundleSize = built.pakBytes.byteLength;
+              await idbSet('books', lb.id, localSavedB).catch(() => {});
+            }
             needPushState = true;
           }
         } catch { /* 下次联网自动续传 */ }
@@ -1005,17 +1012,54 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
 
   const inflightBookDownloads = new Map();
 
+  async function isCachedBookIntactAndCurrent(bid, cached, meta) {
+    if (!cached || typeof cached !== 'object') return false;
+    const spine = Array.isArray(cached.spine) ? cached.spine : [];
+    if (spine.length > 0) {
+      const firstIdx = spine[0]?.i ?? 0;
+      const lastIdx = spine[spine.length - 1]?.i ?? (spine.length - 1);
+      const [hasFirst, hasLast] = await Promise.all([
+        idbHasKey('chapters', `${bid}:${firstIdx}`),
+        lastIdx === firstIdx ? Promise.resolve(true) : idbHasKey('chapters', `${bid}:${lastIdx}`)
+      ]);
+      if (!hasFirst || !hasLast) return false;
+    }
+    if (!navigator.onLine || !meta || !meta.bundleFileId) return true;
+    if (meta.bundleHash && cached.bundleHash === meta.bundleHash) return true;
+    if ((meta.kind || cached.kind) === 'pdf-scan' && meta.bundleSize && cached.bundleSize && Math.abs(meta.bundleSize - cached.bundleSize) > 32768) {
+      return false;
+    }
+    // 同一 bid 的书籍正文仅在电脑端发生正文/图片修订（contentRevision 变化）或章节数变化时才会改变；
+    // 若仅因 Gzip 时间戳、改书名或重打包导致 bundleHash 变化，绝不重复下载大体积离线包，静默对齐哈希后直接秒开！
+    const localRev = Number(cached.contentRevision || 0);
+    const remoteRev = Number(meta.contentRevision || 0);
+    const localChCnt = spine.length;
+    const remoteChCnt = Number(meta.chapters || localChCnt);
+    if (localRev === remoteRev && (remoteChCnt <= 0 || localChCnt === remoteChCnt)) {
+      const patched = {
+        ...cached,
+        bundleHash: meta.bundleHash || cached.bundleHash || '',
+        bundleSize: meta.bundleSize || cached.bundleSize || 0,
+        title: meta.title || cached.title,
+        author: meta.author !== undefined ? meta.author : (cached.author || '')
+      };
+      idbSet('books', bid, patched).catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
   async function ensureBookDownloadedOnDevice(bid, showModalProgress = true) {
     await ensureLocalStateLoaded();
     const meta = (cloudRuntime.state.books || []).find(b => b.id === bid);
     const cached = await idbGet('books', bid).catch(() => null);
 
-    // 若本地已缓存，且离线或哈希与云端最新版本一致，直接秒开
-    if (cached && (!meta?.bundleHash || cached.bundleHash === meta.bundleHash || !navigator.onLine)) {
+    // 若本地章节完整且修订号与云端一致，直接 0 流量秒开（自动消化仅 Gzip 头或重打包引起的哈希漂移）
+    if (cached && await isCachedBookIntactAndCurrent(bid, cached, meta)) {
       cloudRuntime.cachedBookSet.add(bid);
-    if (cloudRuntime.state.deletedBooks && bid in cloudRuntime.state.deletedBooks) {
-      delete cloudRuntime.state.deletedBooks[bid];
-    }
+      if (cloudRuntime.state.deletedBooks && bid in cloudRuntime.state.deletedBooks) {
+        delete cloudRuntime.state.deletedBooks[bid];
+      }
       return cached;
     }
     if (!meta || !meta.bundleFileId) {
@@ -1026,11 +1070,14 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
       return inflightBookDownloads.get(bid);
     }
 
+    const isRevisionUpdate = !!(cached && Number(meta.contentRevision || 0) !== Number(cached.contentRevision || 0));
     const dlPromise = (async () => {
       const dlAc = new AbortController();
       if (showModalProgress && typeof modal === 'function') {
-        modal('正在缓存整书到手机', `
-          <p style="margin-top:0">首次打开《<b>${esc(meta.title)}</b>》，正在下载离线包：</p>
+        modal(isRevisionUpdate ? '正在同步正文新修订' : '正在缓存整书到手机', `
+          <p style="margin-top:0">${isRevisionUpdate
+            ? `检测到《<b>${esc(meta.title)}</b>》在电脑端有正文修订，正在更新本地缓存：`
+            : `首次打开《<b>${esc(meta.title)}</b>》，正在下载离线包：`}</p>
           <div class="cloud-prog-bar"><i id="dlBookBar" style="width:2%"></i></div>
           <p class="muted" id="dlBookStat" style="font-size:.88em;margin-bottom:0">连接云盘中（共 ${fmtMB(meta.bundleSize)}）…</p>
           <p class="muted" style="font-size:.82em;margin:.45em 0 .9em">下载一次永久离线缓存在手机本机，断网也能秒开与划线。</p>
@@ -1053,14 +1100,18 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
         if (stat) stat.textContent = '正在解压章节与高清插图到手机闪存…';
         await unpackBookBundle(bid, buf, meta.bundleHash);
         cloudRuntime.cachedBookSet.add(bid);
-    if (cloudRuntime.state.deletedBooks && bid in cloudRuntime.state.deletedBooks) {
-      delete cloudRuntime.state.deletedBooks[bid];
-    }
+        if (cloudRuntime.state.deletedBooks && bid in cloudRuntime.state.deletedBooks) {
+          delete cloudRuntime.state.deletedBooks[bid];
+        }
         if (showModalProgress && typeof closeModal === 'function') closeModal();
         return await idbGet('books', bid);
       } catch (err) {
         if (showModalProgress && typeof closeModal === 'function') closeModal();
-        if (cached) return cached;
+        if (err && err.name === 'AbortError') throw err;
+        if (cached) {
+          if (typeof toast === 'function') toast('云端更新暂未拉取成功，已先打开本机缓存版本', 3200);
+          return cached;
+        }
         throw err;
       } finally {
         inflightBookDownloads.delete(bid);

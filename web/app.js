@@ -895,6 +895,37 @@ const art0 = n => {
   return el ? el.closest('article.chap') : null;
 };
 
+const isMobileReaderContext = () =>
+  (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) || window.innerWidth <= 760;
+
+/* 精准判定选区所属的正文段落（兼容电脑端三击整段选中时浏览器将 endContainer 落到下一段 offset 0 的行为） */
+function resolveSelectionParagraphPid(range, art) {
+  if (!range || !art) return { pid: null, multi: false };
+  const pids = new Set();
+  const w = document.createTreeWalker(art, NodeFilter.SHOW_TEXT, null);
+  let n;
+  while ((n = w.nextNode())) {
+    const len = n.nodeValue.length;
+    if (!len) continue;
+    let s = 0, e = 0;
+    try {
+      s = n === range.startContainer ? range.startOffset : (range.comparePoint(n, 0) === 0 ? 0 : len);
+      e = n === range.endContainer ? range.endOffset : (range.comparePoint(n, len) === 0 ? len : 0);
+    } catch { continue; }
+    if (e <= s) continue;
+    if (!n.nodeValue.slice(s, e).trim()) continue;
+    const host = n.parentElement?.closest('[data-jd-edit]');
+    if (!host || !art.contains(host)) return { pid: null, multi: false };
+    pids.add(host.dataset.jdEdit);
+    if (pids.size > 1) return { pid: null, multi: true };
+  }
+  if (pids.size === 1) return { pid: [...pids][0], multi: false };
+  const para = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest('[data-jd-edit]');
+  const first = para(range.startContainer), last = para(range.endContainer);
+  if (first && first === last && art.contains(first)) return { pid: first.dataset.jdEdit, multi: false };
+  return { pid: null, multi: false };
+}
+
 /* 手指一按到工具条上，浏览器可能顺手把选区清掉（iOS 尤其爱这么干）。
    要是照常走 clearSelTool，pendingSel 就没了，按钮点下去等于没点——
    而且没有任何提示，人只会觉得"这破按钮又失灵了"。 */
@@ -940,11 +971,19 @@ document.addEventListener('selectionchange', debounce(() => {
     page: pageOf(r.startContainer),
     cr: chapterRevisions.get(ch) ?? book.contentRevision ?? 0,
   };
-  const para = node => (node.nodeType === 1 ? node : node.parentElement)?.closest('[data-jd-edit]');
-  const first = para(r.startContainer), last = para(r.endContainer);
-  pendingSel.pid = first && first === last ? first.dataset.jdEdit : null;
-  $('#selEditParagraph').disabled = !pendingSel.pid;
-  $('#selEditParagraph').title = pendingSel.pid ? '替换这一整段正文' : '请在同一个正文段落内选择文字';
+  const selPara = isMobileReaderContext() ? { pid: null, multi: false } : resolveSelectionParagraphPid(r, art);
+  pendingSel.pid = selPara.pid;
+  pendingSel.multiPara = selPara.multi;
+  const editBtn = $('#selEditParagraph');
+  if (editBtn) {
+    editBtn.hidden = isMobileReaderContext();
+    editBtn.disabled = false;
+    editBtn.classList.toggle('is-disabled', !pendingSel.pid);
+    editBtn.setAttribute('aria-disabled', String(!pendingSel.pid));
+    editBtn.title = pendingSel.pid
+      ? '替换这一整段正文'
+      : (selPara.multi ? '一次只能修改一个段落，请只选中同一段内的文字' : '当前选区不是可独立替换的正文段落');
+  }
   showSelTool(r);
 }, 90));
 
@@ -1033,7 +1072,16 @@ $$('#selTool button[data-act]').forEach(b => b.onclick = async () => {
   }
   else if (act === 'share') { openShareCard(pendingSel); }
   else if (act === 'find') { openPanel('searchPanel'); $('#searchInput').value = pendingSel.text.slice(0, 40); doSearch(); clearSelTool(); }
-  else if (act === 'edit' && pendingSel.pid) { openParagraphEditor(pendingSel.ch, pendingSel.pid); }
+  else if (act === 'edit') {
+    if (isMobileReaderContext()) return;
+    if (pendingSel.pid) {
+      openParagraphEditor(pendingSel.ch, pendingSel.pid);
+    } else {
+      toast(pendingSel.multiPara
+        ? '一次只能修改一个段落，请只选中同一段内的文字（或点顶栏「改文」点选段落）'
+        : '当前选区不在可替换段落内，可点顶栏「改文」点选段落', 3200);
+    }
+  }
   else if (act === 'note') {
     const id = addNote('y', '', true);
     openNotePop(id);

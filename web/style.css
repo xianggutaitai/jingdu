@@ -977,6 +977,7 @@ mark.flash{ animation:flash 1.6s ease-out }
 }
 .seltool button{ padding:.35em .55em; border-radius:6px; color:var(--fg); white-space:nowrap }
 .seltool button:hover{ background:color-mix(in srgb,var(--fg) 9%,transparent) }
+.seltool button.is-disabled{ opacity:.45 }
 .seltool .sep{ width:1px; height:1.3em; background:var(--line); margin:0 .25em }
 .colors{ display:flex; gap:.25em; padding:0 .15em }
 .dot{ width:1.35em; height:1.35em; border-radius:50%; border:1px solid rgba(0,0,0,.14) }
@@ -1254,6 +1255,9 @@ html[data-cloud-standalone="1"] #btnCloud,
 html[data-cloud-standalone="1"] #dropzone,
 html[data-cloud-standalone="1"] #btnTrash,
 html[data-cloud-standalone="1"] #btnEditText,
+html[data-cloud-standalone="1"] #editBar,
+html[data-cloud-standalone="1"] #paragraphEditor,
+html[data-cloud-standalone="1"] #imageEditor,
 html[data-cloud-standalone="1"] #btnPage,
 html[data-cloud-standalone="1"] #btnSaveSimp,
 html[data-cloud-standalone="1"] #btnBackups,
@@ -1515,11 +1519,16 @@ html[data-cloud-standalone="1"] #cloudSetupBanner:not([hidden]) ~ #libEmpty{
     backdrop-filter:blur(18px) saturate(1.3); -webkit-backdrop-filter:blur(18px) saturate(1.3);
     border-bottom:1px solid color-mix(in srgb, var(--line) 75%, transparent);
   }
+  #topbar #btnEditText,
   #topbar #btnToc,
   #topbar #btnShelf,
   #topbar #btnNotes,
   #topbar #btnTts,
-  #topbar #btnType{
+  #topbar #btnType,
+  #selEditParagraph,
+  #editBar,
+  #paragraphEditor,
+  #imageEditor{
     display:none !important;
   }
   #topbar .tb-mid{

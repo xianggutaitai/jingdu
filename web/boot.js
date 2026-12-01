@@ -7,7 +7,7 @@
 'use strict';
 
 (() => {
-  const VER = '30';
+  const VER = '31';
   const isStandalone = !!window.JINGDU_CLOUD_ONLY ||
     document.querySelector('meta[name="jingdu-cloud-only"]')?.content === '1';
   window.IS_CLOUD_STANDALONE = isStandalone;
@@ -67,6 +67,9 @@
     };
     window.showReadingBackups = () => {};
     window.previewImport = () => {};
+    for (const sel of ['#selEditParagraph', '#btnEditText', '#editBar', '#paragraphEditor', '#imageEditor']) {
+      document.querySelector(sel)?.remove();
+    }
   }
 
   function appendOrderedScript(relName, customVer) {
@@ -94,8 +97,8 @@
       appendOrderedScript(name, v);
     }
   } else {
-    // 本地服务端模式（PC 桌面或局域网平板/手机）
-    const isMobileOrTouch = window.innerWidth <= 760 || ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+    // 本地服务端模式（PC 桌面宽屏不加载移动端听书与手势模块，避免触控屏笔记本上拦截鼠标双击/三击选段）
+    const isMobileViewport = window.innerWidth <= 760;
     const desktopScripts = [
       ['cloud-store.js', VER],
       ['cloud.js', VER],
@@ -109,7 +112,7 @@
       ['import-preview.js', VER],
       ['app.js', VER],
     ];
-    if (isMobileOrTouch) {
+    if (isMobileViewport) {
       desktopScripts.push(['tts.js', VER], ['mobile-ux.js', VER]);
     } else {
       // 桌面宽屏默认跳过 155KB 移动端脚本；若后续窗口缩窄至手机宽度则动态补挂一次

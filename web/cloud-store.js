@@ -116,9 +116,10 @@ window.IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     }
     dbInst = new Promise(resolve => {
       let settled = false;
+      // iOS 从后台深睡唤醒时打开 IndexedDB 偶发超过 2.5s；放宽至 8s 且超时仅本轮兜底，绝不永久锁死内存模式以免丢失已缓存书籍
       const fallbackTimer = setTimeout(() => {
-        if (!settled) { settled = true; useMemFallback = true; dbInst = null; resolve(null); }
-      }, 2500);
+        if (!settled) { settled = true; dbInst = null; resolve(null); }
+      }, 8000);
       try {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = () => {
@@ -136,11 +137,13 @@ window.IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         };
         req.onerror = () => {
           clearTimeout(fallbackTimer);
-          if (!settled) { settled = true; useMemFallback = true; dbInst = null; resolve(null); }
+          const errName = String(req.error?.name || '');
+          if (/SecurityError/i.test(errName)) useMemFallback = true;
+          if (!settled) { settled = true; dbInst = null; resolve(null); }
         };
         req.onblocked = () => {
           clearTimeout(fallbackTimer);
-          if (!settled) { settled = true; useMemFallback = true; dbInst = null; resolve(null); }
+          if (!settled) { settled = true; dbInst = null; resolve(null); }
         };
       } catch {
         clearTimeout(fallbackTimer);
@@ -201,6 +204,63 @@ window.IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
         toast('手机本地存储空间不足，请点书架右上角扫帚清理离线缓存', 4200);
       }
     }
+  }
+
+  async function idbHasKey(store, key, retried = false) {
+    if (memFallback[store]?.has(key)) return true;
+    const db = await openCloudDB();
+    if (!db) return false;
+    try {
+      return await new Promise((res, rej) => {
+        const st = db.transaction(store, 'readonly').objectStore(store);
+        if (typeof st.getKey === 'function') {
+          const req = st.getKey(key);
+          req.onsuccess = () => res(req.result !== undefined);
+          req.onerror = () => rej(req.error);
+        } else {
+          const req = st.count(key);
+          req.onsuccess = () => res((req.result || 0) > 0);
+          req.onerror = () => rej(req.error);
+        }
+      });
+    } catch (err) {
+      if (!retried && /InvalidStateError|closing/i.test(String(err?.name || err?.message || ''))) {
+        dbInst = null;
+        return idbHasKey(store, key, true);
+      }
+      return false;
+    }
+  }
+
+  async function getVerifiedCachedBookSet() {
+    const [bookKeys, chapKeys] = await Promise.all([
+      idbGetAllKeys('books').catch(() => []),
+      idbGetAllKeys('chapters').catch(() => [])
+    ]);
+    const bidsWithChaps = new Set();
+    for (const ck of chapKeys) {
+      const s = String(ck);
+      const idx = s.lastIndexOf(':');
+      if (idx > 0) bidsWithChaps.add(s.slice(0, idx));
+    }
+    const verified = new Set();
+    const orphans = [];
+    for (const bk of bookKeys) {
+      const sBid = String(bk);
+      if (bidsWithChaps.has(sBid)) verified.add(sBid);
+      else orphans.push(sBid);
+    }
+    if (orphans.length) {
+      const db = await openCloudDB();
+      if (db) {
+        try {
+          const tx = db.transaction('books', 'readwrite');
+          const st = tx.objectStore('books');
+          for (const ob of orphans) st.delete(ob);
+        } catch { }
+      }
+    }
+    return verified;
   }
 
   async function idbGetAllKeys(store, retried = false) {
@@ -752,7 +812,9 @@ window.IS_CLOUD_STANDALONE = !!window.JINGDU_CLOUD_ONLY ||
     openCloudDB,
     idbGet,
     idbSet,
+    idbHasKey,
     idbGetAllKeys,
+    getVerifiedCachedBookSet,
     idbClearBooksOnly,
     idbClearCoversOnly,
     idbRemoveSingleBook,

@@ -333,23 +333,25 @@
   /* ── 5. iOS 视口防双击放大、防双指误触缩放与防横向漂移锁 ── */
   function initIosViewportLock() {
     const inLightbox = el => !!(el && el.closest && el.closest('#lightbox'));
+    const shouldLockViewport = () =>
+      isNarrow() || (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE);
 
     // 拦截 iOS WebKit 专有手势缩放（保留点开大图 #lightbox 时的看图缩放）
     for (const evName of ['gesturestart', 'gesturechange', 'gestureend']) {
       document.addEventListener(evName, e => {
-        if (!inLightbox(e.target)) e.preventDefault();
+        if (shouldLockViewport() && !inLightbox(e.target)) e.preventDefault();
       }, { passive: false });
     }
 
     // 拦截阅读/书架界面的多指捏合缩放与双击智能放大（Smart Zoom）
     document.addEventListener('touchmove', e => {
-      if (e.touches && e.touches.length > 1 && !inLightbox(e.target)) {
+      if (shouldLockViewport() && e.touches && e.touches.length > 1 && !inLightbox(e.target)) {
         e.preventDefault();
       }
     }, { passive: false });
 
     document.addEventListener('dblclick', e => {
-      if (!inLightbox(e.target)) {
+      if (shouldLockViewport() && !inLightbox(e.target)) {
         e.preventDefault();
       }
     }, { passive: false });
