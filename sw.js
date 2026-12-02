@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'jingdu-shell-v30-9cf83287cf';
+const SHELL_CACHE = 'jingdu-shell-v30-6bb77f3dbc';
 const DB_NAME = 'jingdu-cloud-v1';
 const DB_VERSION = 1;
 
@@ -17,20 +17,20 @@ const SHELL_ASSETS = [
   './web/t2s-map.json',
   './web/icon-180.png?v=6',
   './web/icon-512.png',
-  './web/style.css?v=31',
-  './web/share-card.css?v=31',
-  './web/boot.js?v=31',
-  './web/cloud-store.js?v=31',
-  './web/cloud.js?v=31',
-  './web/share-card.js?v=31',
-  './web/notes-sync.js?v=31',
+  './web/style.css?v=32',
+  './web/share-card.css?v=32',
+  './web/boot.js?v=32',
+  './web/cloud-store.js?v=32',
+  './web/cloud.js?v=32',
+  './web/share-card.js?v=32',
+  './web/notes-sync.js?v=32',
   './web/reading-preferences.js?v=12',
-  './web/search.js?v=31',
-  './web/navigation.js?v=31',
-  './web/app.js?v=31',
-  './web/tts.js?v=31',
-  './web/mobile-import.js?v=31',
-  './web/mobile-ux.js?v=31'
+  './web/search.js?v=32',
+  './web/navigation.js?v=32',
+  './web/app.js?v=32',
+  './web/tts.js?v=32',
+  './web/mobile-import.js?v=32',
+  './web/mobile-ux.js?v=32'
 ];
 
 let dbPromise = null;

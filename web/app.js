@@ -2534,37 +2534,77 @@ async function runImport(payload, confirmed = false) {
   followJob(job.id);
 }
 
-/* 盯着一个导入任务。从系统右键「用静读打开」进来时也走这里，
-   导完自动翻开那本书。 */
-async function followJob(jobId, openWhenDone) {
-  const line = document.createElement('div');
-  line.className = 'warn';
-  $('#importLog').hidden = false;
-  $('#importLog').appendChild(line);
+/* 盯着一个导入任务。从系统双击或右键「用静读打开」大体积新书时直接展示极简阅读加载面，
+   导完无缝切入正文，不再中转闪现书架页。 */
+async function followJob(jobId, openWhenDone, bookLabel = '') {
+  let line = null;
+  if (openWhenDone) {
+    H.dataset.view = 'reader';
+    $('#library').hidden = true;
+    $('#reader').hidden = false;
+    $('#tbTitle').textContent = bookLabel || '正在打开…';
+    doc.innerHTML = `<div class="empty" style="padding:18vh 1.5em">
+      <div style="font-size:1.08em;color:var(--fg);margin-bottom:.55em">正在打开${bookLabel ? '《' + esc(bookLabel) + '》' : '电子书'}…</div>
+      <div class="muted" id="directOpenStat" style="font-size:.9em">正在解析章节与排版…</div>
+    </div>`;
+  } else {
+    line = document.createElement('div');
+    line.className = 'warn';
+    $('#importLog').hidden = false;
+    $('#importLog').appendChild(line);
+  }
   const seen = new Set();
   const tick = async () => {
     let j;
     try { j = await api('/api/job/' + jobId); }
-    catch (e) { line.textContent = '连不上服务：' + e.message; return; }
-    line.textContent = j.finished ? ''
+    catch (e) {
+      if (openWhenDone) {
+        const st = $('#directOpenStat');
+        if (st) st.textContent = '连不上服务：' + e.message;
+      } else if (line) {
+        line.textContent = '连不上服务：' + e.message;
+      }
+      return;
+    }
+    const statusText = j.finished ? ''
       : `处理中 ${j.done}/${j.total}${j.skipped ? '（跳过 ' + j.skipped + ' 本已有的）' : ''}　${j.current}　${j.msg}`;
+    if (openWhenDone) {
+      const st = $('#directOpenStat');
+      if (st && statusText) st.textContent = j.msg || j.current || statusText;
+    } else if (line) {
+      line.textContent = statusText;
+    }
     j.results.forEach((r, i) => {
       if (seen.has(i)) return; seen.add(i);
-      if (r.ok) log(`《${esc(r.title)}》 · ${r.chapters} 节${r.note ? '　<span class="warn">' + esc(r.note) + '</span>' : ''}`, 'ok');
-      else log(`${esc(r.file)}：${esc(r.error)}` +
-        (r.path ? ` <button class="btn tiny ghost retry" data-p="${esc(r.path)}">重试</button>` : ''), 'bad');
+      if (!openWhenDone || !r.ok) {
+        if (r.ok) log(`《${esc(r.title)}》 · ${r.chapters} 节${r.note ? '　<span class="warn">' + esc(r.note) + '</span>' : ''}`, 'ok');
+        else log(`${esc(r.file)}：${esc(r.error)}` +
+          (r.path ? ` <button class="btn tiny ghost retry" data-p="${esc(r.path)}">重试</button>` : ''), 'bad');
+      }
     });
     if (j.finished) {
-      line.remove();
+      if (line) line.remove();
       libraryShownCount = libraryBatchSize;
-      loadLibrary();
-      toast('导入完成');
       if (openWhenDone) {
         const first = j.results.find(r => r.ok);
-        if (first) openBook(first.id).catch(err => toast(err.message, 4500));
-        else toast('这本没能导进来，看上面的原因', 4000);
+        if (first) {
+          await openBook(first.id).catch(err => toast(err.message, 4500));
+          setTimeout(() => { loadLibrary().catch(() => {}); }, 450);
+        } else {
+          H.dataset.view = 'library';
+          $('#reader').hidden = true;
+          $('#library').hidden = false;
+          doc.replaceChildren();
+          loadLibrary();
+          toast('这本没能导进来，看上面的原因', 4000);
+        }
+      } else {
+        loadLibrary();
+        toast('导入完成');
       }
-    } else setTimeout(tick, 400);
+    } else {
+      setTimeout(tick, openWhenDone ? 120 : 180);
+    }
   };
   tick();
 }
@@ -2621,62 +2661,55 @@ document.addEventListener('drop', e => {
 initParagraphEditor();
 initShareCard();
 (async function init() {
-  try {
-    const isStandalone = typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE;
-    const remote = await api('/api/settings').catch(() => null);
-    if (!isStandalone && !localStorage.getItem('jingdu.pc.unifiedTypeMigrated.v1')) {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith('jingdu.book-settings.')) localStorage.removeItem(k);
-      }
-      if (remote && Object.keys(remote).length) {
-        localStorage.setItem('jingdu.settings', JSON.stringify(remote));
-      }
-      localStorage.setItem('jingdu.pc.unifiedTypeMigrated.v1', '1');
-    }
-    const local = JSON.parse(localStorage.getItem('jingdu.settings') || 'null');
-    S = isStandalone
-      ? { ...DEF, ...(remote && Object.keys(remote).length ? remote : {}), ...(local || {}) }
-      : { ...DEF, ...(local || {}), ...(remote && Object.keys(remote).length ? remote : {}) };
-    if (!isStandalone && remote && Object.keys(remote).length) {
-      try { localStorage.setItem('jingdu.settings', JSON.stringify(S)); } catch {}
-    }
+  const isStandalone = typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE;
+  const urlParams = new URLSearchParams(location.search);
+  const job = urlParams.get('job') || '';
+  const jobBookName = urlParams.get('name') || '';
+  const hashMatch = (location.hash || '').match(/^#\/book\/(.+)$/);
+  let directBid = '';
+  if (hashMatch) {
+    try { directBid = decodeURIComponent(hashMatch[1]); } catch { directBid = ''; }
+  }
+  const isDirectReaderBoot = !!(directBid || job);
 
-    // 老设置是"按每行字数"那套，换算成等效的左右边距，别让版心突然变通栏
-    if (S.measure !== undefined || S.width !== undefined) {
+  // 1. 首帧 0ms 先套用本机 localStorage 排版与主题，彻底消除白屏/亮暗闪烁
+  const normalizeLoadedSettings = target => {
+    if (target.measure !== undefined || target.width !== undefined) {
       const w = innerWidth || 1280;
-      const want = (S.measure || 34) * (S.fs || 20);
+      const want = (target.measure || 34) * (target.fs || 20);
       const pct = Math.round(Math.max(0, Math.min(46, (1 - want / w) / 2 * 100)) * 2) / 2;
-      if (S.width !== 'margin') { S.padL = pct; S.padR = pct; }
+      if (target.width !== 'margin') { target.padL = pct; target.padR = pct; }
     }
-    for (const k of Object.keys(S)) if (!(k in DEF)) delete S[k];
+    for (const k of Object.keys(target)) if (!(k in DEF)) delete target[k];
+  };
+  let localCachedSet = null;
+  try {
+    localCachedSet = JSON.parse(localStorage.getItem('jingdu.settings') || 'null');
+    S = { ...DEF, ...(localCachedSet || {}) };
+    normalizeLoadedSettings(S);
   } catch { S = { ...DEF }; }
+
+  if (isDirectReaderBoot) {
+    H.dataset.view = 'reader';
+    $('#library').hidden = true;
+    $('#reader').hidden = false;
+  }
+
   initPanel();
   initReadingPreferences();
   applySettings();
-  const initialLibraryPosition = { ...libraryViewState };
-  await loadLibrary();
-  libraryViewState = initialLibraryPosition;
-  restoreLibraryScroll();
   initNoteSync();
   initSearch();
   initNavigation();
-  loadT2SMap();
 
-  // 手机通过 ?k=密钥 首次进入后已种好 HttpOnly Cookie，把地址栏里的密钥抹掉以免截图或历史记录泄露
-  const urlParams = new URLSearchParams(location.search);
-  if (urlParams.has('k')) {
+  // 手机通过 ?k=密钥 首次进入后已种好 HttpOnly Cookie，或双击带入临时 ?job= 参数，统一清理地址栏
+  if (urlParams.has('k') || urlParams.has('job') || urlParams.has('open') || urlParams.has('name')) {
     urlParams.delete('k');
+    urlParams.delete('job');
+    urlParams.delete('open');
+    urlParams.delete('name');
     const clean = location.pathname + (urlParams.size ? '?' + urlParams : '') + location.hash;
     history.replaceState(null, '', clean);
-  }
-
-  // 从系统右键「用静读打开」进来：书还没导过，跟着那个导入任务走，完事自动翻开
-  const job = urlParams.get('job');
-  if (job) {
-    history.replaceState(null, '', location.pathname);   // 刷新时别重复跟
-    followJob(job, true);
-    return;
   }
 
   window.addEventListener('hashchange', () => {
@@ -2691,6 +2724,57 @@ initShareCard();
     }
   });
 
-  const m = location.hash.match(/^#\/book\/(.+)$/);
-  if (m) { try { await openBook(decodeURIComponent(m[1])); } catch { } }
+  // 后台异步对账服务端全局设置（与打开书籍/书架完全并行，零串行阻塞）
+  const syncRemoteSettings = api('/api/settings').then(remote => {
+    if (!remote || !Object.keys(remote).length) return;
+    if (!isStandalone && !localStorage.getItem('jingdu.pc.unifiedTypeMigrated.v1')) {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('jingdu.book-settings.')) localStorage.removeItem(k);
+      }
+      localStorage.setItem('jingdu.settings', JSON.stringify(remote));
+      localStorage.setItem('jingdu.pc.unifiedTypeMigrated.v1', '1');
+    }
+    const merged = isStandalone
+      ? { ...DEF, ...remote, ...(localCachedSet || {}) }
+      : { ...DEF, ...(localCachedSet || {}), ...remote };
+    normalizeLoadedSettings(merged);
+    if (!isStandalone) {
+      try { localStorage.setItem('jingdu.settings', JSON.stringify(merged)); } catch {}
+    }
+    if (JSON.stringify(merged) !== JSON.stringify(S)) {
+      S = merged;
+      if (typeof defaultReadingSettings !== 'undefined') defaultReadingSettings = { ...S };
+      applySettings();
+    }
+  }).catch(() => {});
+
+  // 2. 直达阅读模式（双击电子书）：跳过首屏书架渲染与几十张封面并发争抢，直接秒开正文！
+  if (job) {
+    followJob(job, true, jobBookName);
+    loadT2SMap();
+    return;
+  }
+  if (directBid) {
+    try {
+      await openBook(directBid);
+    } catch {
+      H.dataset.view = 'library';
+      $('#reader').hidden = true;
+      $('#library').hidden = false;
+      await loadLibrary();
+    }
+    setTimeout(() => {
+      loadLibrary().catch(() => {});
+      loadT2SMap();
+    }, 450);
+    return;
+  }
+
+  // 3. 常规书架首页启动：设置对账与书架列表并行拉取
+  const initialLibraryPosition = { ...libraryViewState };
+  await Promise.all([loadLibrary(), syncRemoteSettings]);
+  libraryViewState = initialLibraryPosition;
+  restoreLibraryScroll();
+  loadT2SMap();
 })();
