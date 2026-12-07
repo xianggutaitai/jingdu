@@ -120,6 +120,7 @@
     apiUrl: '',
     apiModel: '',
     apiCustomVoice: '',
+    offlineOnly: false,
     _mt: 0
   };
   try {
@@ -135,6 +136,7 @@
         prefs.provider = 'msedge';
       }
       prefs.speed = clampSpeed(prefs.speed);
+      prefs.offlineOnly = !!prefs.offlineOnly;
       if (!prefs.bookSpeeds || typeof prefs.bookSpeeds !== 'object') prefs.bookSpeeds = {};
       if (!prefs.bookOnlyMap || typeof prefs.bookOnlyMap !== 'object') prefs.bookOnlyMap = {};
     }
@@ -1699,6 +1701,8 @@
         b.classList.toggle('on', b.dataset.vkey === prefs.voice);
       });
     }
+    const offChk = document.getElementById('ttsOfflineOnly');
+    if (offChk) offChk.checked = !!prefs.offlineOnly;
     syncTimerUI();
   }
 
@@ -2042,6 +2046,7 @@
 
   function resolveStreamConfig() {
     syncPrefsFromCloudIfNewer();
+    if (prefs.offlineOnly) return null;
     const key = (prefs.apiKey || '').trim();
     if (!(typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) && (!prefs.provider || prefs.provider === 'msedge')) {
       return { kind: 'lan-server', url: '/api/tts', key: '' };
@@ -2177,24 +2182,10 @@
     }
   }
 
-  // 进入书籍阅读页时静默预合成当前视口首句（免配额零消耗），点击听书瞬间 50ms 本地秒响！
+  // 隐私保护：静默阅读与翻页滚动期间绝不向外部第三方语音节点预发任何正文句子，仅在用户主动开启听书后按需请求
   let prewarmOpenerTimer = null;
   function schedulePrewarmVisibleOpener() {
     clearTimeout(prewarmOpenerTimer);
-    prewarmOpenerTimer = setTimeout(async () => {
-      if (state.active || H.dataset.view !== 'reader' || typeof book === 'undefined' || !book) return;
-      const cfg = resolveStreamConfig();
-      if (!cfg || cfg.kind !== 'msedge-cloud') return;
-      const ch = typeof currentChapter === 'function' ? (currentChapter() || 0) : 0;
-      const liveArt = typeof artOf === 'function' ? artOf(ch) : null;
-      if (!liveArt) return;
-      const { units } = extractUnitsFromRoot(liveArt, true);
-      if (!units.length) return;
-      const idx = findFirstVisibleUnitIndex(units);
-      graduatedSplitAt(units, idx);
-      const opener = units[idx]?.text;
-      if (opener) fetchChunkBlobUrl(opener, null, false).catch(() => {});
-    }, 480);
   }
 
   function isNeuralAppleVoice(v) {
@@ -2630,7 +2621,7 @@
     const hasCloudPack = isStandalone && typeof window.hasCloudBookAudio === 'function' && window.hasCloudBookAudio(book.id);
     const streamCfg = resolveStreamConfig();
 
-    if (isStandalone && !hasCloudPack && !streamCfg && !forceBasicFallback && !hasWebKitExposedMaleNeuralVoice()) {
+    if (!prefs.offlineOnly && isStandalone && !hasCloudPack && !streamCfg && !forceBasicFallback && !hasWebKitExposedMaleNeuralVoice()) {
       openTtsEngineModal({ fromReadButton: true, targetParaEl });
       return;
     }
@@ -2712,6 +2703,34 @@
     }
     syncAllPlayerUI();
     updateMediaSession();
+  }
+
+  function applyOfflineModeLiveSwitch(offlineOn) {
+    syncPopoverUI();
+    if (offlineOn) {
+      abortInflightFetches();
+      try { if (liveConn.ws) { liveConn.ws.close(); liveConn.ws = null; } } catch { }
+    }
+    if (!state.active || state.mode === 'cloud-pack') return;
+    const wasPlaying = state.playing;
+    const session = ++state.session;
+    ensureWsProgressTicker(false);
+    try { audio.pause(); audio.removeAttribute('src'); } catch { }
+    if (typeof speechSynthesis !== 'undefined') {
+      try { speechSynthesis.cancel(); } catch { }
+    }
+    const cfg = resolveStreamConfig();
+    state.mode = (!offlineOn && cfg) ? 'stream' : 'webspeech';
+    if (!wasPlaying) {
+      state.loading = false;
+      syncAllPlayerUI();
+      return;
+    }
+    if (state.mode === 'stream') {
+      playCurrentStreamUnit(session, 0);
+    } else {
+      startWebSpeechPipeline(session);
+    }
   }
 
   function resumeTTS() {
@@ -2900,7 +2919,11 @@
             <input id="ttsCfgModel" class="inp" placeholder="tts-1" value="${escHtml(prefs.apiModel || '')}"/>
           </div>
         </div>
-        <p class="muted" id="ttsProvHint" style="font-size:.82em;margin:.3em 0 .85em"></p>
+        <p class="muted" id="ttsProvHint" style="font-size:.82em;margin:.3em 0 .65em"></p>
+        <label style="display:flex;align-items:center;gap:.45em;font-size:.85em;margin:0 0 .85em;cursor:pointer">
+          <input type="checkbox" id="ttsCfgOfflineOnly" ${prefs.offlineOnly ? 'checked' : ''}/>
+          <span><b>仅用本机离线语音（正文绝不外发）</b> · 适合阅读私密书稿</span>
+        </label>
         <div style="display:flex;justify-content:flex-end;gap:.5em;flex-wrap:wrap">
           ${fromReadButton ? `<button type="button" class="btn tiny ghost" id="ttsUseBasicOnce">暂用系统基础音</button>` : `<button type="button" class="btn tiny ghost" id="ttsCfgClear">恢复默认免密引擎</button>`}
           <button type="button" class="btn tiny" id="ttsCfgSave">${fromReadButton ? '保存并立即朗读' : '保存生效'}</button>
@@ -2917,7 +2940,7 @@
       const keyInp = document.getElementById('ttsCfgKey');
       const hint = document.getElementById('ttsProvHint');
       if (p === 'msedge') {
-        hint.textContent = '免填任何密钥、免实名认证、无每日免费额度上限！多路云节点自动竞速与热备切换，内置微信读书同款「云健 / 云扬 / 云希」三款微软神经网络磁性男声。';
+        hint.textContent = '免密钥内置「云健 / 云扬 / 云希」神经网络男声。提示：在线朗读时会将当前朗读句通过 HTTPS 发往公共 Edge-TTS 合成节点（*.hf.space）换取音频；静默阅读不发送任何文字，阅读私密书稿可勾选下方「仅用本机离线语音」。';
       } else if (p === 'google') {
         keyInp.placeholder = '粘贴 Google API 密钥…';
         hint.innerHTML = '已自动优先调用 <code>gemini-3.8-flash-lite-tts</code> 高速语音模型；若遇免费配额受限，推荐切回上方「微软 Edge 免密钥无限畅听」。';
@@ -2951,6 +2974,7 @@
     };
 
     document.getElementById('ttsCfgSave').onclick = () => {
+      prefs.offlineOnly = !!document.getElementById('ttsCfgOfflineOnly')?.checked;
       prefs.provider = provSel.value;
       if (prefs.provider !== 'msedge') {
         prefs.apiKey = document.getElementById('ttsCfgKey').value.trim();
@@ -2960,24 +2984,21 @@
         prefs.apiUrl = (document.getElementById('ttsCfgUrl')?.value || '').trim();
         prefs.apiModel = (document.getElementById('ttsCfgModel')?.value || '').trim();
       }
-      if (!['msedge', 'custom'].includes(prefs.provider) && !prefs.apiKey) {
+      if (!prefs.offlineOnly && !['msedge', 'custom'].includes(prefs.provider) && !prefs.apiKey) {
         toast('请先粘贴 API 密钥，或选择默认免密引擎');
         return;
       }
       liveConn.badModels.clear();
       liveConn.noThinkingCfgModels.clear();
-      savePrefs(true);
+      savePrefs(!prefs.offlineOnly);
       clearPrefetchBlobs();
       closeModal();
-      toast('已切换语音服务并生效');
+      toast(prefs.offlineOnly ? '已开启纯本机离线语音（正文不外发）' : '已切换语音服务并生效');
       if (fromReadButton) {
-        startTTSFromElement(targetParaEl, false, true);
+        startTTSFromElement(targetParaEl, prefs.offlineOnly, true);
       } else if (state.active && state.playing) {
-        const session = ++state.session;
-        state.mode = 'stream';
-        playCurrentStreamUnit(session, 0);
-      } else {
-        schedulePrewarmVisibleOpener();
+        applyOfflineModeLiveSwitch(prefs.offlineOnly);
+      } else if (!prefs.offlineOnly) {
         prewarmGeminiSocket();
       }
     };
@@ -3108,6 +3129,19 @@
     const bookOnlyChk = document.getElementById('ttsSpeedBookOnly');
     if (bookOnlyChk) {
       bookOnlyChk.addEventListener('change', e => toggleBookOnlySpeed(e.target.checked));
+    }
+
+    const offlineOnlyChk = document.getElementById('ttsOfflineOnly');
+    if (offlineOnlyChk) {
+      offlineOnlyChk.checked = !!prefs.offlineOnly;
+      offlineOnlyChk.addEventListener('change', e => {
+        const on = !!e.target.checked;
+        prefs.offlineOnly = on;
+        savePrefs(false);
+        triggerHaptic(18);
+        toast(on ? '已切换为仅本机离线语音（正文绝不外发）' : '已恢复在线高清男声合成');
+        applyOfflineModeLiveSwitch(on);
+      });
     }
 
     const progRange = document.getElementById('ttsProgRange');

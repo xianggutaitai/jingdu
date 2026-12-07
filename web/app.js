@@ -92,7 +92,11 @@ function setOffline(on) {
   if (bar) bar.hidden = !on;
   H.dataset.offline = on ? '1' : '0';
   if (on && bar) setTimeout(() => H.style.setProperty('--offh', bar.offsetHeight + 'px'), 60);
-  else if (!on) { if (book) setTimeout(reloadFailedChapters, 100); setTimeout(persistNotes, 0); }
+  else if (!on) {
+    if (book) setTimeout(reloadFailedChapters, 100);
+    setTimeout(persistNotes, 0);
+    if (progressDirty) setTimeout(() => saveProgress(), 50);
+  }
   clearInterval(pingTimer);
   if (on) {
     pingTimer = setInterval(async () => {
@@ -1736,6 +1740,13 @@ const saveProgress = debounce(() => {
   fetch('/api/book/' + encodeURIComponent(book.id) + '/progress', {
     method: 'POST', body: JSON.stringify({ ch: a.ch, off: a.off, pct: pctOf(a.ch, a.off), simp: simpMode,
       cr: chapterRevisions.get(a.ch) ?? book.contentRevision ?? 0, ts })
+  }).then(r => {
+    if (!r || !r.ok) {
+      progressDirty = true;
+      if (!r || r.status >= 500) setOffline(true);
+    } else if (offline) {
+      setOffline(false);
+    }
   }).catch(() => { progressDirty = true; setOffline(true); });
 }, 900);
 
@@ -2480,7 +2491,10 @@ async function showCache() {
   const doClear = async what => {
     try {
       const r = await api('/api/cache', { method: 'POST', body: JSON.stringify({ what }) });
-      toast('已清出 ' + mb(r.freed));
+      const retainedCnt = Array.isArray(r.retained) ? r.retained.length : 0;
+      toast(retainedCnt
+        ? `已清出 ${mb(r.freed)}（保留 ${retainedCnt} 本尚未完成归档的 PDF 原件以保护原页）`
+        : '已清出 ' + mb(r.freed), retainedCnt ? 4200 : 2400);
       showCache(); loadLibrary();
     } catch (e) { toast(e.message, 4000); }
   };

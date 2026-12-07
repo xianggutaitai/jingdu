@@ -4,6 +4,7 @@
 const noteOutboxPrefix = 'jingdu.notes.pending.';
 const noteWriter = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random();
 const volatileNoteOutbox = new Map();
+let noteDraftSeq = Date.now() * 1000;
 let notesDirty = 0;
 let notesSavePromise = null;
 let noteSaveError = '';
@@ -20,7 +21,11 @@ function readNoteOutbox() {
       try {
         const value = JSON.parse(localStorage.getItem(key) || 'null');
         if (value?.bid && Array.isArray(value.items) && Array.isArray(value.deleted)) {
-          entries.set(key, value);
+          const volatileVal = entries.get(key);
+          // 若同 key 在内存中有尚未落盘的较新草稿（例如 localStorage 配额满时），绝不让旧持久化稿反噬新稿！
+          if (!volatileVal || Number(value.seq || 0) > Number(volatileVal.seq || 0)) {
+            entries.set(key, value);
+          }
         } else {
           badKeys.push(key);
         }
@@ -69,9 +74,12 @@ function updateNoteSaveStatus() {
 function touchNotes(slow = false) {
   if (!book) return;
   const key = noteOutboxPrefix + noteWriter + '.' + book.id;
+  const seq = ++noteDraftSeq;
   const payload = JSON.stringify({
     bid: book.id, title: book.title, items: notes, deleted: tombstones,
-    contentRevision: book.contentRevision || 0, token: Date.now() + '-' + Math.random()
+    contentRevision: book.contentRevision || 0,
+    seq,
+    token: seq + '-' + Math.random()
   });
   const value = JSON.parse(payload);
   volatileNoteOutbox.set(key, value);
@@ -79,7 +87,9 @@ function touchNotes(slow = false) {
     localStorage.setItem(key, payload);
     volatileNoteOutbox.delete(key);
     noteStorageFailed = false;
-  } catch { noteStorageFailed = true; }
+  } catch {
+    noteStorageFailed = true;
+  }
   noteSaveError = '';
   updateBadge();
   updateNoteSaveStatus();
@@ -89,7 +99,7 @@ function touchNotes(slow = false) {
 
 async function persistNotes() {
   while (notesSavePromise) await notesSavePromise;
-  // 本轮只处理当前快照，编辑期间新增的版本由其保存事件继续提交。
+  // 本轮只处理当前最新草稿快照，编辑期间新增的版本由其保存事件继续提交。
   const pending = readNoteOutbox();
   if (!pending.size) { updateNoteSaveStatus(); return; }
   notesSavePromise = (async () => {
@@ -101,10 +111,22 @@ async function persistNotes() {
           method: 'POST', body: JSON.stringify(entry)
         });
         if (!Array.isArray(result.items)) throw new Error('保存响应不完整，请重试');
-        if (readNoteOutbox().get(key)?.token === entry.token) {
-          try { localStorage.removeItem(key); } catch { noteStorageFailed = true; }
+        const curVol = volatileNoteOutbox.get(key);
+        if (curVol && (curVol.token === entry.token || Number(curVol.seq || 0) <= Number(entry.seq || 0))) {
           volatileNoteOutbox.delete(key);
         }
+        try {
+          const rawStored = localStorage.getItem(key);
+          if (rawStored) {
+            const parsedStored = JSON.parse(rawStored);
+            if (!parsedStored || parsedStored.token === entry.token || Number(parsedStored.seq || 0) <= Number(entry.seq || 0)) {
+              localStorage.removeItem(key);
+            }
+          }
+        } catch {
+          noteStorageFailed = true;
+        }
+        if (!volatileNoteOutbox.size) noteStorageFailed = false;
         noteSaveError = '';
         noteBackupWarning = result.backupWarning || '';
         if (book?.id === entry.bid) {

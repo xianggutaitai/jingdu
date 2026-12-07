@@ -2054,7 +2054,7 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
         <hr class="cloud-hr"/>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <span class="muted" style="font-size:.84em">更换云盘账号或重新配对</span>
-          <button class="btn tiny ghost" id="mDisconnectCloud">断开连接</button>
+          <button class="btn tiny ghost" id="mDisconnectCloud">清除本机配对</button>
         </div>
         ` : `
         <hr class="cloud-hr"/>
@@ -2083,7 +2083,7 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
 
     const discBtn = document.getElementById('mDisconnectCloud');
     if (discBtn) discBtn.onclick = async () => {
-      if (!confirm('断开当前 Google 云盘连接？（本机未同步的笔记仍保留在手机缓存中）')) return;
+      if (!confirm('清除这台手机上的 Google 云盘配对记录？（本机已缓存书籍与未同步笔记均会保留；若需使旧配对码彻底作废，请在电脑端点击「断开并吊销授权」）')) return;
       await clearCloudAuth();
       closeModal();
       renderCloudWelcomeBanner();
@@ -2169,8 +2169,11 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
               <label style="font-size:.86em;display:flex;align-items:center;gap:.4em">
                 <input type="checkbox" id="pcAutoSync" ${st.autoSync ? 'checked' : ''}/> 导入/划线/翻页后自动同步
               </label>
-              <div style="display:flex;gap:.4em">
-                ${st.connected ? `<button class="btn tiny ghost" id="pcDisconnectBtn">断开账号</button>` : ''}
+              <div style="display:flex;gap:.4em;flex-wrap:wrap">
+                ${st.connected ? `
+                  <button class="btn tiny ghost" id="pcDisconnectBtn" title="仅清除这台电脑上的令牌，不影响已配对手机">仅断开本机</button>
+                  <button class="btn tiny ghost danger" id="pcRevokeBtn" title="向 Google 云端吊销当前刷新令牌，使所有曾用旧配对码绑定的设备立即失效">断开并吊销授权</button>
+                ` : ''}
                 <button class="btn tiny" id="pcSaveCredBtn">保存并连接 Google 云盘</button>
               </div>
             </div>
@@ -2190,6 +2193,9 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
           <button class="btn tiny ${st.connected ? '' : 'ghost'}" id="pcCopyPairBtn" ${st.connected ? '' : 'disabled'}>复制手机一键配对码</button>
           <button class="btn tiny ghost" id="pcSavePairFileBtn" ${st.connected ? '' : 'disabled'}>另存配对密钥文件 (.txt)</button>
         </div>
+        <p class="muted" style="font-size:.8em;margin:.55em 0 0;line-height:1.6">
+          安全提示：配对码内含仅限访问「静读同步库」专用文件夹（<code>drive.file</code>）的长期授权凭证，请视同私人钥匙勿发给他人；若更换手机或配对码不慎外泄，点击上方「断开并吊销授权」即可从云端一键作废旧配对码。
+        </p>
       </div>
     `);
 
@@ -2255,8 +2261,21 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
 
     const discBtn = document.getElementById('pcDisconnectBtn');
     if (discBtn) discBtn.onclick = async () => {
-      if (!confirm('断开电脑端与 Google 云盘的连接？（云盘和本地已有的书与笔记均不会删除）')) return;
-      await api('/api/cloud/disconnect', { method: 'POST', body: '{}' });
+      if (!confirm('仅断开这台电脑与 Google 云盘的连接？（云盘与本地书籍、笔记不会删除，已配对的手机仍可继续同步）')) return;
+      await api('/api/cloud/disconnect', { method: 'POST', body: JSON.stringify({ revoke: false }) });
+      toast('已断开本机云盘连接');
+      openPcCloudModal();
+    };
+
+    const revokeBtn = document.getElementById('pcRevokeBtn');
+    if (revokeBtn) revokeBtn.onclick = async () => {
+      if (!confirm('向 Google 云端吊销当前授权令牌并断开连接？\n\n吊销后，此前生成的所有手机配对码及已配对设备将立即失效（云盘与本地已有的书籍和笔记不会被删除）。')) return;
+      const res = await api('/api/cloud/disconnect', { method: 'POST', body: JSON.stringify({ revoke: true }) });
+      if (res.revokeError) {
+        toast('本机令牌已清除，但云端吊销请求未送达（可检查网络或前往 Google 账号安全页移除）：' + res.revokeError, 5200);
+      } else {
+        toast('已在 Google 云端吊销旧授权并断开连接，旧配对码已失效', 4200);
+      }
       openPcCloudModal();
     };
 
