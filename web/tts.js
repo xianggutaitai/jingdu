@@ -1298,8 +1298,9 @@
     try {
       const vs = speechSynthesis.getVoices() || [];
       if (vs.length) {
+        const changed = vs.length !== state.cachedVoices.length || vs.some((v, idx) => v !== state.cachedVoices[idx]);
         state.cachedVoices = vs;
-        state.resolvedVoiceCache.clear();
+        if (changed) state.resolvedVoiceCache.clear();
       }
     } catch { }
   }
@@ -2206,17 +2207,32 @@
   }
 
   function pickMaleVoiceForStyle(styleObj) {
-    if (state.resolvedVoiceCache.has(styleObj.key)) {
-      return state.resolvedVoiceCache.get(styleObj.key);
-    }
+    const offlineRequired = !!prefs.offlineOnly;
+    const styleKey = (styleObj && styleObj.key) || 'default';
+    const cacheKey = `${styleKey}|${offlineRequired ? 'offline' : 'any'}`;
     refreshSystemVoices();
-    const voices = state.cachedVoices.length ? state.cachedVoices : (typeof speechSynthesis !== 'undefined' ? (speechSynthesis.getVoices() || []) : []);
+    if (state.resolvedVoiceCache.has(cacheKey)) {
+      const hit = state.resolvedVoiceCache.get(cacheKey);
+      if (!offlineRequired || (hit && hit.localService === true)) {
+        return hit;
+      }
+      state.resolvedVoiceCache.delete(cacheKey);
+    }
+    const rawVoices = state.cachedVoices.length ? state.cachedVoices : (typeof speechSynthesis !== 'undefined' ? (speechSynthesis.getVoices() || []) : []);
+    // 开启「仅用本机离线语音」时，严格剔除一切 localService !== true 的远程在线音色，确保正文绝不流向系统远程语音服务
+    const voices = offlineRequired ? rawVoices.filter(v => v && v.localService === true) : rawVoices;
+    if (!voices.length) return null;
     const zh = voices.filter(v => /^(zh|cmn)/i.test(v.lang || '') || /zh[-_]CN|李牧|Li-Mu/i.test(`${v.name || ''} ${v.voiceURI || ''}`));
-    if (!zh.length) return voices[0] || null;
+    if (!zh.length) {
+      const fallback = voices[0] || null;
+      if (fallback) state.resolvedVoiceCache.set(cacheKey, fallback);
+      return fallback;
+    }
 
     const femalePat = /婷婷|Tingting|Ting-Ting|美佳|Meijia|Mei-Jia|善怡|Sin-ji|Sinji|晓晓|Xiaoxiao|Xiaoyi|Huihui|Yaoyao|Flo|Grandma|Sandy|Shelley|siri_female|Female|女/i;
     const malePool = zh.filter(v => !femalePat.test(`${v.name || ''} ${v.voiceURI || ''}`));
     const pool = malePool.length ? malePool : zh;
+    const rankPat = styleObj && styleObj.rank instanceof RegExp ? styleObj.rank : null;
 
     const scoreVoice = v => {
       const sig = `${v.name || ''} ${v.voiceURI || ''}`;
@@ -2225,13 +2241,13 @@
       if (/李牧|Li-Mu|Limu|siri_Li-mu|siri_male/i.test(sig)) sc += 120;
       if (/Enhanced|Premium|Natural|优化|增强|高音质/i.test(sig)) sc += 95;
       if (/compact/i.test(v.voiceURI || '') && !/Enhanced|Premium|优化|增强/i.test(sig)) sc -= 20;
-      if (styleObj.rank.test(sig)) sc += 35;
+      if (rankPat && rankPat.test(sig)) sc += 35;
       return sc;
     };
 
     const sorted = [...pool].sort((a, b) => scoreVoice(b) - scoreVoice(a));
-    const picked = sorted[0] || pool[0];
-    if (picked) state.resolvedVoiceCache.set(styleObj.key, picked);
+    const picked = sorted[0] || pool[0] || null;
+    if (picked) state.resolvedVoiceCache.set(cacheKey, picked);
     return picked;
   }
 
@@ -2258,6 +2274,11 @@
 
     const styleObj = currentVoiceStyle();
     const chosenVoice = pickMaleVoiceForStyle(styleObj);
+    if (prefs.offlineOnly && (!chosenVoice || chosenVoice.localService !== true)) {
+      toast('当前设备未检测到可用的本机离线语音包，已阻止外发朗读', 3200);
+      stopTTS();
+      return;
+    }
     const targetPitch = isNeuralAppleVoice(chosenVoice) ? (styleObj.neuralPitch || 1.0) : styleObj.pitch;
     const spd = effectiveSpeed();
     const maxTarget = sleepState.pendingFinishUnit ? state.idx : Math.min(state.units.length - 1, state.idx + 2);
@@ -2706,6 +2727,7 @@
   }
 
   function applyOfflineModeLiveSwitch(offlineOn) {
+    state.resolvedVoiceCache.clear();
     syncPopoverUI();
     if (offlineOn) {
       abortInflightFetches();

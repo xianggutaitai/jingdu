@@ -2271,8 +2271,8 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     if (revokeBtn) revokeBtn.onclick = async () => {
       if (!confirm('向 Google 云端吊销当前授权令牌并断开连接？\n\n吊销后，此前生成的所有手机配对码及已配对设备将立即失效（云盘与本地已有的书籍和笔记不会被删除）。')) return;
       const res = await api('/api/cloud/disconnect', { method: 'POST', body: JSON.stringify({ revoke: true }) });
-      if (res.revokeError) {
-        toast('本机令牌已清除，但云端吊销请求未送达（可检查网络或前往 Google 账号安全页移除）：' + res.revokeError, 5200);
+      if (!res.revoked || res.revokeError) {
+        toast('本机令牌已清除，但云端吊销未完成确认（可检查网络或前往 Google 账号安全页移除）：' + (res.revokeError || '未收到吊销确认'), 5200);
       } else {
         toast('已在 Google 云端吊销旧授权并断开连接，旧配对码已失效', 4200);
       }

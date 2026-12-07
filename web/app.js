@@ -95,7 +95,7 @@ function setOffline(on) {
   else if (!on) {
     if (book) setTimeout(reloadFailedChapters, 100);
     setTimeout(persistNotes, 0);
-    if (progressDirty) setTimeout(() => saveProgress(), 50);
+    if (progressDirty) setTimeout(() => retryPendingProgress(), 50);
   }
   clearInterval(pingTimer);
   if (on) {
@@ -1724,11 +1724,34 @@ function currentAnchor() {
 }
 
 let progressDirty = false;
+let pendingExitProgress = null;
 window.lastUserReadTs = 0;
 function markProgressDirty() {
   if (!book || readerRestoring || H.dataset.view !== 'reader') return;
   progressDirty = true;
+  pendingExitProgress = null;
   window.lastUserReadTs = Date.now() / 1000;
+}
+
+function retryPendingProgress() {
+  if (!progressDirty) return;
+  if (book && !readerRestoring && H.dataset.view === 'reader' && (!pendingExitProgress || pendingExitProgress.bid === book.id)) {
+    saveProgress();
+    return;
+  }
+  if (pendingExitProgress) {
+    const snap = pendingExitProgress;
+    progressDirty = false;
+    fetch(snap.url, { method: 'POST', body: snap.body, keepalive: true }).then(r => {
+      if (!r || !r.ok) {
+        progressDirty = true;
+        if (!r || r.status >= 500) setOffline(true);
+      } else {
+        if (pendingExitProgress === snap) pendingExitProgress = null;
+        if (offline) setOffline(false);
+      }
+    }).catch(() => { progressDirty = true; setOffline(true); });
+  }
 }
 
 const saveProgress = debounce(() => {
@@ -1736,16 +1759,18 @@ const saveProgress = debounce(() => {
   const a = currentAnchor(); if (!a) return;
   rememberTabProgress(a);
   const ts = window.lastUserReadTs || (Date.now() / 1000);
+  const curBid = book.id;
   progressDirty = false;
-  fetch('/api/book/' + encodeURIComponent(book.id) + '/progress', {
+  fetch('/api/book/' + encodeURIComponent(curBid) + '/progress', {
     method: 'POST', body: JSON.stringify({ ch: a.ch, off: a.off, pct: pctOf(a.ch, a.off), simp: simpMode,
       cr: chapterRevisions.get(a.ch) ?? book.contentRevision ?? 0, ts })
   }).then(r => {
     if (!r || !r.ok) {
       progressDirty = true;
       if (!r || r.status >= 500) setOffline(true);
-    } else if (offline) {
-      setOffline(false);
+    } else {
+      if (pendingExitProgress && pendingExitProgress.bid === curBid) pendingExitProgress = null;
+      if (offline) setOffline(false);
     }
   }).catch(() => { progressDirty = true; setOffline(true); });
 }, 900);
@@ -1761,14 +1786,27 @@ function flushProgress() {
   const url = '/api/book/' + encodeURIComponent(book.id) + '/progress';
   const body = JSON.stringify({ ch: a.ch, off: a.off, pct: pctOf(a.ch, a.off), simp: simpMode,
     cr: chapterRevisions.get(a.ch) ?? book.contentRevision ?? 0, ts });
+  const snap = { bid: book.id, url, body };
+  pendingExitProgress = snap;
   if (typeof IS_CLOUD_STANDALONE !== 'undefined' && IS_CLOUD_STANDALONE) {
     try { localStorage.setItem('jingdu.fastProgress.' + book.id, body); } catch { }
   }
   try {
     if (navigator.sendBeacon &&
-        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) return;
+        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) {
+      if (pendingExitProgress === snap) pendingExitProgress = null;
+      return;
+    }
   } catch { }
-  fetch(url, { method: 'POST', body, keepalive: true }).catch(() => { progressDirty = true; setOffline(true); });
+  fetch(url, { method: 'POST', body, keepalive: true }).then(r => {
+    if (!r || !r.ok) {
+      progressDirty = true;
+      if (!r || r.status >= 500) setOffline(true);
+    } else {
+      if (pendingExitProgress === snap) pendingExitProgress = null;
+      if (offline) setOffline(false);
+    }
+  }).catch(() => { progressDirty = true; setOffline(true); });
 }
 window.addEventListener('pagehide', flushProgress);
 window.addEventListener('beforeunload', flushProgress);
