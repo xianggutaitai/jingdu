@@ -1127,15 +1127,17 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  function parseRawQueryTokens(q) {
+  function parseRawQueryTokens(q, caseSensitive = false) {
     const re = /"([^"]+)"|“([^”]+)”|([^\s"“”]+)/g;
     const out = [];
     const seen = new Set();
     let m;
     while ((m = re.exec((q || '').trim()))) {
       const tok = (m[1] || m[2] || m[3] || '').trim();
-      if (!tok || seen.has(tok)) continue;
-      seen.add(tok);
+      if (!tok) continue;
+      const key = caseSensitive ? tok : tok.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
       out.push(tok);
       if (out.length >= 8) break;
     }
@@ -1148,7 +1150,7 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     const txtObj = await idbGet('texts', bid).catch(() => null);
     if (!bookObj || !txtObj || !txtObj.text) return { hits: [], total: 0 };
 
-    const terms = parseRawQueryTokens(query);
+    const terms = parseRawQueryTokens(query, caseSensitive);
     if (!terms.length) return { hits: [], total: 0 };
 
     const t0 = txtObj.text;
@@ -1166,15 +1168,19 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
         : new RegExp(escapeRegExp(term), flags);
     });
 
-    const findChap = pos => {
-      let lo = 0, hi = u16cum.length - 1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (u16cum[mid] <= pos) lo = mid + 1;
-        else hi = mid - 1;
+    const chapRanges = [];
+    if (spine.length) {
+      const indices = chapter !== null
+        ? (chapter >= 0 && chapter < spine.length ? [chapter] : [])
+        : spine.map((_, i) => i);
+      for (const ci of indices) {
+        const base = u16cum[ci] || 0;
+        const chEnd = Math.min(t.length, ci + 1 < u16cum.length ? u16cum[ci + 1] : t.length);
+        if (base < chEnd) chapRanges.push([ci, base, chEnd]);
       }
-      return Math.max(0, hi);
-    };
+    } else if (chapter === null || chapter === 0) {
+      chapRanges.push([0, 0, t.length]);
+    }
 
     const hits = [];
     let total = 0;
@@ -1182,79 +1188,94 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
 
     if (pats.length === 1) {
       const pat = pats[0];
-      let m;
-      while ((m = pat.exec(t)) !== null) {
-        if (!m[0].length) { pat.lastIndex++; continue; }
-        const ci = findChap(m.index);
-        if (chapter !== null && ci !== chapter) continue;
-        total++;
-        if (total > offset && hits.length < limit) {
-          const base = u16cum[ci] || 0;
-          const sPos = m.index, ePos = m.index + m[0].length;
-          const a = Math.max(0, sPos - ctx), z = Math.min(t.length, ePos + ctx);
-          const cht = spine[ci]?.title || '';
-          hits.push({
-            ch: ci,
-            chTitle: simp ? cloudToSimp(cht) : cht,
-            start: sPos - base,
-            end: ePos - base,
-            pre: disp.slice(a, sPos).replace(/\s+/g, ' '),
-            hit: disp.slice(sPos, ePos),
-            post: disp.slice(ePos, z).replace(/\s+/g, ' ')
-          });
+      for (const [ci, base, chEnd] of chapRanges) {
+        const chText = t.slice(base, chEnd);
+        const chDisp = disp.slice(base, chEnd);
+        const cht = spine[ci]?.title || '';
+        const chTitle = simp ? cloudToSimp(cht) : cht;
+        pat.lastIndex = 0;
+        let m;
+        while ((m = pat.exec(chText)) !== null) {
+          if (!m[0].length) { pat.lastIndex++; continue; }
+          total++;
+          if (total > offset && hits.length < limit) {
+            const sPos = m.index, ePos = m.index + m[0].length;
+            const a = Math.max(0, sPos - ctx), z = Math.min(chText.length, ePos + ctx);
+            hits.push({
+              ch: ci,
+              chTitle,
+              start: sPos,
+              end: ePos,
+              pre: chDisp.slice(a, sPos).replace(/\s+/g, ' '),
+              hit: chDisp.slice(sPos, ePos),
+              post: chDisp.slice(ePos, z).replace(/\s+/g, ' ')
+            });
+          }
         }
       }
       return { hits, total };
     }
 
-    // 多词同段搜索
+    // 多词同段搜索（按章切片隔离，避免跨章假命中）
     let anchorIdx = 0;
     for (let i = 1; i < terms.length; i++) if (terms[i].length > terms[anchorIdx].length) anchorIdx = i;
     const anchorPat = pats[anchorIdx];
     const otherPats = pats.filter((_, i) => i !== anchorIdx);
-    let lastParaKey = '';
-    let m;
-    while ((m = anchorPat.exec(t)) !== null) {
-      if (!m[0].length) { anchorPat.lastIndex++; continue; }
-      const ci = findChap(m.index);
-      if (chapter !== null && ci !== chapter) continue;
-      const base = u16cum[ci] || 0;
-      const chEnd = ci + 1 < u16cum.length ? u16cum[ci + 1] : t.length;
-      const nlPrev = t.lastIndexOf('\n', m.index);
-      const pStart = nlPrev < base ? base : nlPrev + 1;
-      const nlNext = t.indexOf('\n', m.index + m[0].length);
-      const pEnd = (nlNext < 0 || nlNext > chEnd) ? chEnd : nlNext;
-      const w0 = pEnd - pStart <= 500 ? pStart : Math.max(pStart, m.index - 180);
-      const w1 = pEnd - pStart <= 500 ? pEnd : Math.min(pEnd, m.index + 180);
-      const paraKey = `${ci}:${w0}`;
-      if (paraKey === lastParaKey) continue;
-      const seg = t.slice(w0, w1);
-      const matched = [[m.index, m.index + m[0].length]];
-      let ok = true;
-      for (const op of otherPats) {
-        op.lastIndex = 0;
-        const om = op.exec(seg);
-        if (!om) { ok = false; break; }
-        matched.push([w0 + om.index, w0 + om.index + om[0].length]);
-      }
-      if (!ok) continue;
-      lastParaKey = paraKey;
-      total++;
-      if (total <= offset || hits.length >= limit) continue;
-      matched.sort((a, b) => a[0] - b[0]);
-      const [firstS, firstE] = matched[0];
-      const a = Math.max(w0, firstS - 28), z = Math.min(w1, firstE + ctx);
+    for (const [ci, base, chEnd] of chapRanges) {
+      const chText = t.slice(base, chEnd);
+      const chDisp = disp.slice(base, chEnd);
       const cht = spine[ci]?.title || '';
-      hits.push({
-        ch: ci,
-        chTitle: simp ? cloudToSimp(cht) : cht,
-        start: firstS - base,
-        end: firstE - base,
-        pre: disp.slice(a, firstS).replace(/\s+/g, ' '),
-        hit: disp.slice(firstS, firstE),
-        post: disp.slice(firstE, z).replace(/\s+/g, ' '),
-        terms: [...new Set(matched.map(([s, e]) => disp.slice(s, e)))]
-      });
+      const chTitle = simp ? cloudToSimp(cht) : cht;
+      let lastParaStart = -1;
+      let lastLongEnd = -1;
+      anchorPat.lastIndex = 0;
+      let m;
+      while ((m = anchorPat.exec(chText)) !== null) {
+        if (!m[0].length) { anchorPat.lastIndex++; continue; }
+        const mEnd = m.index + m[0].length;
+        const nlPrev = chText.lastIndexOf('\n', m.index);
+        const pStart = nlPrev < 0 ? 0 : nlPrev + 1;
+        const nlNext = chText.indexOf('\n', mEnd);
+        const pEnd = nlNext < 0 ? chText.length : nlNext;
+        let w0, w1, isLongPara = false;
+        if (pEnd - pStart <= 500) {
+          if (pStart === lastParaStart) continue;
+          lastParaStart = pStart;
+          w0 = pStart;
+          w1 = pEnd;
+        } else {
+          if (m.index < lastLongEnd) continue;
+          w0 = Math.max(pStart, m.index - 180);
+          w1 = Math.min(pEnd, mEnd + 180);
+          isLongPara = true;
+        }
+        const seg = chText.slice(w0, w1);
+        const matched = [[m.index, mEnd]];
+        let ok = true;
+        for (const op of otherPats) {
+          op.lastIndex = 0;
+          const om = op.exec(seg);
+          if (!om) { ok = false; break; }
+          matched.push([w0 + om.index, w0 + om.index + om[0].length]);
+        }
+        if (!ok) continue;
+        if (isLongPara) lastLongEnd = w1;
+        total++;
+        if (total <= offset || hits.length >= limit) continue;
+        matched.sort((a, b) => a[0] - b[0]);
+        const [firstS, firstE] = matched[0];
+        const a = Math.max(w0, firstS - 28), z = Math.min(w1, firstE + ctx);
+        hits.push({
+          ch: ci,
+          chTitle,
+          start: firstS,
+          end: firstE,
+          pre: chDisp.slice(a, firstS).replace(/\s+/g, ' '),
+          hit: chDisp.slice(firstS, firstE),
+          post: chDisp.slice(firstE, z).replace(/\s+/g, ' '),
+          terms: [...new Set(matched.map(([s, e]) => chDisp.slice(s, e)))]
+        });
+      }
     }
     return { hits, total };
   }
