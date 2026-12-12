@@ -1035,7 +1035,11 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     const remoteRev = Number(meta.contentRevision || 0);
     const localChCnt = spine.length;
     const remoteChCnt = Number(meta.chapters || localChCnt);
-    if (localRev === remoteRev && (remoteChCnt <= 0 || localChCnt === remoteChCnt)) {
+    const localChars = Number(cached.chars || 0);
+    const remoteChars = Number(meta.chars || 0);
+    if (localRev === remoteRev &&
+        (remoteChCnt <= 0 || localChCnt === remoteChCnt) &&
+        (remoteChars <= 0 || localChars === remoteChars)) {
       const patched = {
         ...cached,
         bundleHash: meta.bundleHash || cached.bundleHash || '',
@@ -1144,140 +1148,474 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
     return out;
   }
 
-  async function localSearchSingleBook(bid, query, { simp = false, offset = 0, limit = 60, chapter = null, caseSensitive = false } = {}) {
-    await ensureT2SLoaded();
-    const bookObj = await idbGet('books', bid).catch(() => null);
-    const txtObj = await idbGet('texts', bid).catch(() => null);
-    if (!bookObj || !txtObj || !txtObj.text) return { hits: [], total: 0 };
+  // 与 server._pdf_view 严格保持一致：位置按 JS / DOM 的 UTF-16 单位记录，支持 N->0、N->1 拆字合并与 1->N 合字展开。
+  const PDF_HAN_SRC = '[\\u3400-\\u9fff\\uf900-\\ufaff]';
+  const PDF_HAN_WHOLE_RE = /^[\u3400-\u9fff\uf900-\ufaff]{2,20}$/;
+  const PDF_LATIN_FUZZY_RE = /^[A-Za-z][A-Za-z0-9 .'·\-]{3,28}[A-Za-z0-9]$/;
+  const PDF_CJK_CHAR = /[\u2e80-\u303f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{323af}]/u;
+  const PDF_ALNUM_CHAR = /[\p{L}\p{N}]/u;
+  const PDF_DECIMAL_CHAR = /\p{Nd}/u;
+  const PDF_CLAUSE_SEP_RE = /^[,，、;；:：!！?？。…\-~～]+/;
+  const PDF_SENT_END_CHARS = new Set(Array.from('。！？.!?”」』）)】》'));
 
-    const terms = parseRawQueryTokens(query, caseSensitive);
-    if (!terms.length) return { hits: [], total: 0 };
+  const PDF_RADICAL_MAP = {
+    '亻也': '他', '亻旦': '但', '亻壬': '任', '亻门': '们', '亻乙': '亿',
+    '亻可': '何', '亻代': '代', '亻立': '位', '亻低': '低', '亻保': '保',
+    '亻信': '信', '亻作': '作', '亻体': '体', '亻使': '使', '亻件': '件',
+    '亻价': '价', '亻企': '企', '亻仍': '仍', '亻仅': '仅', '亻今': '今',
+    '亻付': '付', '亻休': '休', '亻优': '优', '亻传': '传', '亻伤': '伤',
+    '亻伦': '伦', '亻伯': '伯', '亻伴': '伴', '亻似': '似', '亻依': '依',
+    '氵台': '治', '氵齐': '济', '氵法': '法', '氵活': '活', '氵清': '清',
+    '氵深': '深', '氵海': '海', '氵港': '港', '氵源': '源', '氵洲': '洲',
+    '氵测': '测', '氵浪': '浪', '氵油': '油', '氵注': '注', '氵流': '流',
+    '氵消': '消', '氵满': '满', '氵演': '演', '氵汉': '汉', '氵汇': '汇',
+    '扌崔': '摧', '扌采': '采', '扌叾': '拨', '扌发': '拨', '扌业': '批',
+    '扌比': '批', '扌殳': '投', '扌空': '控', '扌是': '提', '扌隹': '推',
+    '扌寺': '持', '扌旨': '指', '扌安': '按', '扌据': '据', '扌接': '接',
+    '訁仑': '论', '訁论': '论', '訁十': '计', '訁计': '计', '訁只': '识',
+    '訁兑': '说', '訁舌': '话', '訁果': '课', '訁周': '调', '訁平': '评',
+    '訁正': '证', '訁方': '访', '訁设': '设', '訁议': '议', '訁记': '记',
+    '衤卜': '补', '衤皮': '被', '钅戋': '钱', '钅艮': '银', '钅失': '铁',
+    '阝可': '阿', '阝东': '陈', '阝余': '除', '阝完': '院', '阝限': '限',
+    '彳政': '行政'
+  };
+  const PDF_RADICAL_LEADERS = new Set(Array.from('亻氵扌訁衤钅阝彳'));
+  const PDF_RADICAL_PAT = Object.keys(PDF_RADICAL_MAP)
+    .sort((a, b) => b.length - a.length)
+    .map(k => escapeRegExp(k[0]) + '[ \\t\\u3000]?' + escapeRegExp(k[1]))
+    .join('|');
+  const PDF_LAYOUT_RE = new RegExp(
+    '(?:' + PDF_RADICAL_PAT + ')|' +
+    '一一一+|' +
+    '[訁〇\\u2f00-\\u2fdf\\uf900-\\ufaff\\uff01-\\uff5e\\ufb00-\\ufb06\\u00b2\\u00b3\\u00b9\\u2070-\\u2079\\u2080-\\u2089]|' +
+    '[\\u00b7\\u2022\\u2027\\u2219\\u30fb\\uff65]|' +
+    '[\\u2018\\u2019\\u02bc\\u201c\\u201d\\u300c\\u300d\\u300e\\u300f]|' +
+    '[.\\uff0e]|' +
+    '[\\u2012-\\u2015\\u2212\\u2500\\u2501\\uff0d]+|--+|' +
+    '[‐‑]|[-‐‑]\\s+(?=[a-zA-Z])|' +
+    '[\\s\\u00ad\\u200b-\\u200d\\u2060\\ufeff]+',
+    'g'
+  );
 
-    const t0 = txtObj.text;
-    const fold = !!(simp || bookObj.trad);
-    const t = fold ? cloudToSimp(t0) : t0;
-    const disp = simp ? t : t0;
-    const u16cum = txtObj.u16cum || [0];
-    const spine = bookObj.spine || [];
-    const flags = caseSensitive ? 'g' : 'gi';
-    const pats = terms.map(term => {
-      if (fold) return new RegExp(escapeRegExp(cloudToSimp(term)), flags);
-      const sTerm = cloudToSimp(term);
-      return sTerm !== term
-        ? new RegExp(`${escapeRegExp(term)}|${escapeRegExp(sTerm)}`, flags)
-        : new RegExp(escapeRegExp(term), flags);
-    });
-
-    const chapRanges = [];
-    if (spine.length) {
-      const indices = chapter !== null
-        ? (chapter >= 0 && chapter < spine.length ? [chapter] : [])
-        : spine.map((_, i) => i);
-      for (const ci of indices) {
-        const base = u16cum[ci] || 0;
-        const chEnd = Math.min(t.length, ci + 1 < u16cum.length ? u16cum[ci + 1] : t.length);
-        if (base < chEnd) chapRanges.push([ci, base, chEnd]);
+  const OCR_CONFUSION_GROUPS = [
+    '未末朱本木术', '已己巳巴色', '莱菜茶荼荣草', '坡披波玻破彼', '耀多炮腾辉',
+    '治台冶始抬怠', '济齐剂挤脐', '商高滴摘嫡嵩豪毫膏', '蓝篮监鉴签',
+    '拔拨跋泼发废', '辩辨辫办瓣', '侯候喉猴', '即既卿郎朗', '邓价癌郑',
+    '纽纪细记忌', '竞吉战竟', '跃己既', '政故攻致改放', '权叔仅叹汉艰',
+    '决诀快块缺抉', '设没投股役毁', '传转侍特持诗', '论伦沦轮抢仓',
+    '市币布师希沛', '白百自日曰目且旦旧田由甲申电', '人入八几九丸儿凡兄元允',
+    '大太犬天夫矢失', '王玉主壬丰', '士土干千于寸才', '戊戌戍戎戒成威茂',
+    '刺剌赖', '赢嬴羸', '博搏傅缚薄簿', '崇祟宗', '钧均钓灼约',
+    '休体沐林杯怀', '住往注柱驻', '买实卖头读续', '免兔晚挽勉',
+    '刀力刃万方', '厂广严产户尸', '具真直置', '贝见页贞负员',
+    '今令冷怜邻铃', '氏民纸低底抵祗祇衹', '斤斥听近折析', '爪瓜爬孤狐弧',
+    '乌鸟鸣岛枭', '弋戈代式武贰', '微徽薇激', '梁粱染柒', '粟栗票要贾',
+    '灸炙久欠', '盲育肓忘妄', '菅管官馆', '瞻赡檐澹'
+  ];
+  const OCR_CONFUSION_MAP = (() => {
+    const tmp = new Map();
+    for (const grp of OCR_CONFUSION_GROUPS) {
+      const chars = Array.from(grp);
+      for (const ch of chars) {
+        let set = tmp.get(ch);
+        if (!set) { set = new Set(); tmp.set(ch, set); }
+        for (const other of chars) if (other !== ch) set.add(other);
       }
-    } else if (chapter === null || chapter === 0) {
-      chapRanges.push([0, 0, t.length]);
     }
+    const out = new Map();
+    for (const [k, set] of tmp.entries()) out.set(k, Array.from(set).sort().join(''));
+    return out;
+  })();
 
-    const hits = [];
-    let total = 0;
-    const ctx = 48;
+  function isPdfPunctOrCjk(ch) {
+    if (!ch) return false;
+    return PDF_CJK_CHAR.test(ch) || !PDF_ALNUM_CHAR.test(ch);
+  }
 
-    if (pats.length === 1) {
-      const pat = pats[0];
-      for (const [ci, base, chEnd] of chapRanges) {
-        const chText = t.slice(base, chEnd);
-        const chDisp = disp.slice(base, chEnd);
-        const cht = spine[ci]?.title || '';
-        const chTitle = simp ? cloudToSimp(cht) : cht;
-        pat.lastIndex = 0;
-        let m;
-        while ((m = pat.exec(chText)) !== null) {
-          if (!m[0].length) { pat.lastIndex++; continue; }
-          total++;
-          if (total > offset && hits.length < limit) {
-            const sPos = m.index, ePos = m.index + m[0].length;
-            const a = Math.max(0, sPos - ctx), z = Math.min(chText.length, ePos + ctx);
-            hits.push({
-              ch: ci,
-              chTitle,
-              start: sPos,
-              end: ePos,
-              pre: chDisp.slice(a, sPos).replace(/\s+/g, ' '),
-              hit: chDisp.slice(sPos, ePos),
-              post: chDisp.slice(ePos, z).replace(/\s+/g, ' ')
-            });
+  function prevCodeChar(str, idx) {
+    if (idx <= 0) return '';
+    if (idx >= 2) {
+      const lo = str.charCodeAt(idx - 1), hi = str.charCodeAt(idx - 2);
+      if (lo >= 0xdc00 && lo <= 0xdfff && hi >= 0xd800 && hi <= 0xdbff) return str.slice(idx - 2, idx);
+    }
+    return str[idx - 1];
+  }
+
+  function nextCodeChar(str, idx) {
+    if (idx >= str.length) return '';
+    const cp = str.codePointAt(idx);
+    return cp > 0xffff ? str.slice(idx, idx + 2) : str[idx];
+  }
+
+  function pdfSearchView(source, keepLines = false) {
+    const changes = [], shifts = [];
+    const spanEnds = new Map();
+    let shift = 0;
+    const nSrc = source.length;
+    PDF_LAYOUT_RE.lastIndex = 0;
+    const text = source.replace(PDF_LAYOUT_RE, (token, a) => {
+      const z = a + token.length;
+      const c0 = token[0];
+      const left = prevCodeChar(source, a);
+      const right = nextCodeChar(source, z);
+      let out;
+      if (PDF_RADICAL_LEADERS.has(c0) && token.length >= 2) {
+        const pairKey = c0 + token[token.length - 1];
+        out = PDF_RADICAL_MAP[pairKey] || token;
+      } else if (c0 === '一') {
+        out = '-';
+      } else if (c0 === '訁') {
+        out = '言';
+      } else if (c0 === '〇') {
+        out = '0';
+      } else if ((c0 >= '\u2f00' && c0 <= '\u2fdf') || (c0 >= '\uf900' && c0 <= '\ufaff') ||
+                 (c0 >= '\uff01' && c0 <= '\uff5e') || (c0 >= '\ufb00' && c0 <= '\ufb06') ||
+                 c0 === '\u00b2' || c0 === '\u00b3' || c0 === '\u00b9' ||
+                 (c0 >= '\u2070' && c0 <= '\u2089')) {
+        out = token.normalize('NFKC');
+        if (out === '.' && PDF_CJK_CHAR.test(left) && PDF_CJK_CHAR.test(right)) out = '·';
+      } else if ('\u00b7\u2022\u2027\u2219\u30fb\uff65'.includes(c0)) {
+        out = '·';
+      } else if ('\u2018\u2019\u02bc'.includes(c0)) {
+        out = "'";
+      } else if ('\u201c\u201d\u300c\u300d\u300e\u300f'.includes(c0)) {
+        out = '"';
+      } else if (c0 === '.' || c0 === '\uff0e') {
+        out = (PDF_CJK_CHAR.test(left) && PDF_CJK_CHAR.test(right)) ? '·' : '.';
+      } else if ('\u2012\u2013\u2014\u2015\u2212\u2500\u2501\uff0d'.includes(c0) || token.startsWith('--')) {
+        out = '-';
+      } else if (c0 === '-' || c0 === '‐' || c0 === '‑') {
+        out = (token.length > 1 && /[A-Za-z]/.test(left)) ? '' : '-';
+      } else if (keepLines && token.includes('\n')) {
+        out = '\n';
+      } else if (!/\s/.test(token) || token.includes('\xad')) {
+        out = '';
+      } else if (isPdfPunctOrCjk(left) || isPdfPunctOrCjk(right) ||
+                 (PDF_DECIMAL_CHAR.test(left) && (PDF_DECIMAL_CHAR.test(right) || right === '%' || right === '％') && !token.includes('\n')) ||
+                 (!token.includes('\n') && left >= 'A' && left <= 'Z' && right >= 'A' && right <= 'Z' &&
+                  !(a >= 2 && /[A-Za-z]/.test(source[a - 2])) &&
+                  !(z + 1 < nSrc && /[A-Za-z]/.test(source[z + 1])))) {
+        out = '';
+      } else {
+        out = ' ';
+      }
+      const v0 = a - shift;
+      const delta = token.length - out.length;
+      if (out.length >= 1 && token.length > out.length) {
+        spanEnds.set(v0 + out.length - 1, z);
+      }
+      if (delta < 0) {
+        for (let i = 1; i <= -delta; i++) {
+          changes.push(v0 + i);
+          shifts.push(shift - i);
+        }
+      } else if (delta > 0) {
+        changes.push(v0 + out.length);
+        shifts.push(shift + delta);
+      }
+      shift += delta;
+      return out;
+    });
+    function original(i) {
+      let lo = 0, hi = changes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (changes[mid] <= i) lo = mid + 1;
+        else hi = mid;
+      }
+      return i + (lo ? shifts[lo - 1] : 0);
+    }
+    function origSpan(aV, zV) {
+      if (zV <= aV) {
+        const p = original(aV);
+        return [p, p];
+      }
+      const mappedEnd = spanEnds.get(zV - 1);
+      return [original(aV), mappedEnd !== undefined ? mappedEnd : (original(zV - 1) + 1)];
+    }
+    return { text, original, origSpan };
+  }
+
+  function compilePdfTerm(term, caseSensitive = false) {
+    const flags = caseSensitive ? 'g' : 'gi';
+    const parts = [];
+    let i = 0;
+    while (i < term.length) {
+      const mSep = term.slice(i).match(PDF_CLAUSE_SEP_RE);
+      if (mSep) {
+        parts.push('[,，、;；:：!！?？。…\\-~～"\'()\\[\\]（）《》〈〉\\s]{0,6}');
+        i += mSep[0].length;
+        continue;
+      }
+      const ch = nextCodeChar(term, i);
+      const nextIdx = i + ch.length;
+      if (ch === '·') {
+        parts.push('[·.]?');
+      } else {
+        parts.push(escapeRegExp(ch));
+        if (nextIdx < term.length && PDF_CJK_CHAR.test(ch) && PDF_CJK_CHAR.test(nextCodeChar(term, nextIdx))) {
+          parts.push('·?');
+        }
+      }
+      i = nextIdx;
+    }
+    return new RegExp(parts.join(''), flags);
+  }
+
+  function canOcrFuzzy(term) {
+    if (!term) return false;
+    if (PDF_HAN_WHOLE_RE.test(term)) {
+      const chars = Array.from(term);
+      if (chars.length === 2) return chars.some(ch => OCR_CONFUSION_MAP.has(ch));
+      return true;
+    }
+    if (PDF_LATIN_FUZZY_RE.test(term)) {
+      const alphaCnt = (term.match(/[A-Za-z]/g) || []).length;
+      return alphaCnt >= 5;
+    }
+    return false;
+  }
+
+  function buildOcrPattern(term, caseSensitive = false) {
+    if (!canOcrFuzzy(term)) return null;
+    const flags = caseSensitive ? 'g' : 'gi';
+    const escExact = escapeRegExp(term);
+    const variants = [];
+    if (PDF_HAN_WHOLE_RE.test(term)) {
+      const chars = Array.from(term);
+      if (chars.length === 2) {
+        for (let i = 0; i < chars.length; i++) {
+          const alts = OCR_CONFUSION_MAP.get(chars[i]);
+          if (alts) {
+            variants.push(
+              escapeRegExp(chars.slice(0, i).join('')) +
+              '[' + escapeRegExp(alts) + ']' +
+              escapeRegExp(chars.slice(i + 1).join(''))
+            );
           }
         }
+      } else {
+        for (let i = 0; i < chars.length; i++) {
+          variants.push(
+            escapeRegExp(chars.slice(0, i).join('')) +
+            PDF_HAN_SRC +
+            escapeRegExp(chars.slice(i + 1).join(''))
+          );
+        }
+        const delStart = chars.length === 3 ? 1 : 0;
+        const delEnd = chars.length === 3 ? chars.length - 1 : chars.length;
+        for (let i = delStart; i < delEnd; i++) {
+          const rem = chars.slice(0, i).join('') + chars.slice(i + 1).join('');
+          if (rem.length >= 2) variants.push(escapeRegExp(rem));
+        }
       }
-      return { hits, total };
+    } else {
+      for (let i = 1; i < term.length - 1; i++) {
+        if (term[i] === ' ') continue;
+        variants.push(escapeRegExp(term.slice(0, i)) + '[A-Za-z0-9 ]{1,2}' + escapeRegExp(term.slice(i + 1)));
+      }
     }
+    if (!variants.length) return null;
+    return new RegExp('(?!(?:' + escExact + '))(?=(' + variants.join('|') + '))', flags);
+  }
 
-    // 多词同段搜索（按章切片隔离，避免跨章假命中）
+  // 摘录长度按 Unicode 字符计，位置仍是 DOM 偏移。避免截断生僻字和表情的代理对。
+  function contextOffset(text, pos, delta) {
+    while (delta < 0 && pos > 0) {
+      pos--;
+      if (pos && text.codePointAt(pos - 1) > 0xffff) pos--;
+      delta++;
+    }
+    while (delta > 0 && pos < text.length) {
+      pos += text.codePointAt(pos) > 0xffff ? 2 : 1;
+      delta--;
+    }
+    return pos;
+  }
+
+  async function addPdfPages(bid, ci, firstPage, nextChapPage, hits) {
+    if (!hits.length) return;
+    const ordered = [...hits].sort((a, b) => a.start - b.start || a.end - b.end);
+    const rec = await idbGet('chapters', bid + ':' + ci).catch(() => null);
+    if (!rec?.html) {
+      for (const h of ordered) {
+        if (!h.page && firstPage) h.page = firstPage;
+        if (h._crossedNext && nextChapPage && h.page && nextChapPage > h.page) h.endPage = nextChapPage;
+        delete h._crossedNext;
+      }
+      return;
+    }
+    const tpl = document.createElement('template');
+    tpl.innerHTML = rec.html;
+    const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let offset = 0, page = firstPage, node, i = 0;
+    while (i < ordered.length && (node = walker.nextNode())) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        offset += node.length;
+        while (i < ordered.length && ordered[i].start < offset) {
+          const h = ordered[i];
+          if (!h.page && page) h.page = page;
+          if (h.end > offset) break;
+          if (page > h.page) h.endPage = page;
+          i++;
+        }
+      } else if (node.matches('.pg[data-p]') && /^\d{1,8}$/.test(node.dataset.p)) {
+        page = Number(node.dataset.p);
+      }
+    }
+    for (const h of ordered) {
+      if (!h.page && (page || firstPage)) h.page = page || firstPage;
+      if (h._crossedNext && nextChapPage && h.page && nextChapPage > h.page) h.endPage = nextChapPage;
+      delete h._crossedNext;
+    }
+  }
+
+  async function localSearchSingleBook(bid, query, { simp = false, offset = 0, limit = 60, chapter = null, caseSensitive = false, ocr = false, autoFuzzy = false } = {}) {
+    await ensureT2SLoaded();
+    const bookObj = await idbGet('books', bid).catch(() => null);
+    if (!bookObj || bookObj.kind === 'pdf-scan') return { hits: [], total: 0, autoFuzzy: false };
+    const pdf = bookObj.kind === 'pdf' || bookObj.ext === '.pdf';
+    const rawTerms = parseRawQueryTokens(query, caseSensitive);
+    if (!rawTerms.length) return { hits: [], total: 0, autoFuzzy: false };
+    const txtObj = await idbGet('texts', bid).catch(() => null);
+    if (!txtObj?.text) return { hits: [], total: 0, autoFuzzy: false };
+    const t0 = txtObj.text;
+    const fold = !!(pdf || simp || bookObj.trad);
+    const terms = rawTerms.map(term => {
+      let ft = fold ? cloudToSimp(term) : term;
+      if (pdf) ft = pdfSearchView(ft, false).text.trim();
+      return ft;
+    });
+    if (!terms.length || terms.some(t => !t)) return { hits: [], total: 0, autoFuzzy: false };
+    const fuzzyTerm = terms.length === 1 ? terms[0] : (pdf ? terms.join(' ') : '');
+    if (ocr) {
+      if (!pdf || !fuzzyTerm || !canOcrFuzzy(fuzzyTerm)) return { hits: [], total: 0, autoFuzzy: false };
+    }
+    const u16cum = txtObj.u16cum || [0];
+    const spine = bookObj.spine?.length ? bookObj.spine : [{}];
+    const flags = caseSensitive ? 'g' : 'gi';
+    const pats = terms.map(term => {
+      if (pdf) return compilePdfTerm(term, caseSensitive);
+      const sTerm = cloudToSimp(term);
+      return !fold && sTerm !== term
+        ? new RegExp(escapeRegExp(term) + '|' + escapeRegExp(sTerm), flags)
+        : new RegExp(escapeRegExp(sTerm), flags);
+    });
     let anchorIdx = 0;
     for (let i = 1; i < terms.length; i++) if (terms[i].length > terms[anchorIdx].length) anchorIdx = i;
-    const anchorPat = pats[anchorIdx];
-    const otherPats = pats.filter((_, i) => i !== anchorIdx);
-    for (const [ci, base, chEnd] of chapRanges) {
-      const chText = t.slice(base, chEnd);
-      const chDisp = disp.slice(base, chEnd);
-      const cht = spine[ci]?.title || '';
-      const chTitle = simp ? cloudToSimp(cht) : cht;
-      let lastParaStart = -1;
-      let lastLongEnd = -1;
-      anchorPat.lastIndex = 0;
-      let m;
-      while ((m = anchorPat.exec(chText)) !== null) {
-        if (!m[0].length) { anchorPat.lastIndex++; continue; }
-        const mEnd = m.index + m[0].length;
-        const nlPrev = chText.lastIndexOf('\n', m.index);
-        const pStart = nlPrev < 0 ? 0 : nlPrev + 1;
-        const nlNext = chText.indexOf('\n', mEnd);
-        const pEnd = nlNext < 0 ? chText.length : nlNext;
-        let w0, w1, isLongPara = false;
-        if (pEnd - pStart <= 500) {
-          if (pStart === lastParaStart) continue;
-          lastParaStart = pStart;
-          w0 = pStart;
-          w1 = pEnd;
-        } else {
-          if (m.index < lastLongEnd) continue;
-          w0 = Math.max(pStart, m.index - 180);
-          w1 = Math.min(pEnd, mEnd + 180);
-          isLongPara = true;
+    const others = pats.filter((_, i) => i !== anchorIdx);
+    const indices = chapter === null ? spine.map((_, i) => i) : [chapter];
+
+    async function runPass(variantsPat, isFuzzyHit) {
+      const anchorPat = variantsPat || pats[anchorIdx];
+      const hits = [];
+      let total = 0;
+      for (const ci of indices) {
+        if (!spine[ci]) continue;
+        const base = u16cum[ci] || 0;
+        const end = u16cum[ci + 1] ?? t0.length;
+        const chLen = end - base;
+        if (chLen <= 0) continue;
+        let seamTail = 0;
+        if (pdf && chapter === null && ci + 1 < spine.length && end < t0.length) {
+          const tailTrim = t0.slice(base, end).trimEnd();
+          if (tailTrim && !PDF_SENT_END_CHARS.has(tailTrim[tailTrim.length - 1])) {
+            const nextEnd = u16cum[ci + 2] ?? t0.length;
+            seamTail = Math.min(48, Math.max(0, nextEnd - end));
+          }
         }
-        const seg = chText.slice(w0, w1);
-        const matched = [[m.index, mEnd]];
-        let ok = true;
-        for (const op of otherPats) {
-          op.lastIndex = 0;
-          const om = op.exec(seg);
-          if (!om) { ok = false; break; }
-          matched.push([w0 + om.index, w0 + om.index + om[0].length]);
+        const rawSlice = t0.slice(base, end + seamTail);
+        const folded = fold ? cloudToSimp(rawSlice) : rawSlice;
+        const disp = simp ? folded : rawSlice;
+        const view = pdf ? pdfSearchView(folded, false) : null;
+        const text = view ? view.text : folded;
+        const firstHit = hits.length;
+        const title = spine[ci].title || '';
+        const chTitle = simp ? cloudToSimp(title) : title;
+        let lastPara = -1, lastLongEnd = -1, lastS = -1, lastE = -1, pStart = 0, pEnd = -1;
+        anchorPat.lastIndex = 0;
+        let m;
+        while ((m = anchorPat.exec(text)) !== null) {
+          if (variantsPat) {
+            if (m.index === anchorPat.lastIndex) anchorPat.lastIndex++;
+          } else if (m[0].length === 0) {
+            anchorPat.lastIndex++;
+            continue;
+          }
+          const matchedLen = variantsPat ? m[1].length : m[0].length;
+          if (!matchedLen) continue;
+          const mEnd = m.index + matchedLen;
+          let ranges = [[m.index, mEnd]];
+          if (!variantsPat && others.length) {
+            let w0, w1, long;
+            if (pdf) {
+              if (m.index < lastLongEnd) continue;
+              w0 = Math.max(0, m.index - 240);
+              w1 = Math.min(text.length, mEnd + 240);
+              long = true;
+            } else {
+              if (m.index >= pEnd) {
+                pStart = m.index ? text.lastIndexOf('\n', m.index - 1) + 1 : 0;
+                const nl = text.indexOf('\n', mEnd);
+                pEnd = nl < 0 ? text.length : nl;
+              }
+              long = pEnd - pStart > 500;
+              if (long ? m.index < lastLongEnd : pStart === lastPara) continue;
+              w0 = long ? Math.max(pStart, m.index - 180) : pStart;
+              w1 = long ? Math.min(pEnd, mEnd + 180) : pEnd;
+              if (!long) lastPara = pStart;
+            }
+            const seg = text.slice(w0, w1);
+            for (const pat of others) {
+              pat.lastIndex = 0;
+              const om = pat.exec(seg);
+              if (!om) break;
+              ranges.push([w0 + om.index, w0 + om.index + om[0].length]);
+            }
+            if (ranges.length !== terms.length) continue;
+            ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+            if (long) lastLongEnd = pdf ? (ranges[ranges.length - 1][1] + 40) : w1;
+          }
+          if (view) ranges = ranges.map(([a, z]) => view.origSpan(a, z));
+          const [s0, e0Raw] = ranges[0];
+          if (pdf && s0 >= chLen) continue;
+          if (s0 === lastS && e0Raw === lastE) continue;
+          lastS = s0; lastE = e0Raw;
+          total++;
+          if (total <= offset || hits.length >= limit) continue;
+          const e0 = Math.min(e0Raw, chLen);
+          let a = contextOffset(disp, s0, -48), z = contextOffset(disp, e0Raw, 48);
+          const hit = { ch: ci, chTitle, start: s0, end: e0, hit: disp.slice(s0, e0Raw) };
+          if (isFuzzyHit) hit.fuzzy = true;
+          if (e0Raw > chLen) hit._crossedNext = true;
+          if (!variantsPat && others.length) {
+            const nl = disp.indexOf('\n', e0Raw);
+            a = Math.max(s0 ? disp.lastIndexOf('\n', s0 - 1) + 1 : 0, contextOffset(disp, s0, -28));
+            const tail = contextOffset(disp, ranges[ranges.length - 1][1], 24);
+            z = Math.min(nl < 0 ? disp.length : nl, Math.max(z, Math.min(tail, contextOffset(disp, a, 170))));
+            hit.terms = [...new Set(ranges.filter(([i]) => i < chLen).map(([i, j]) => disp.slice(i, j)))];
+          }
+          hit.pre = disp.slice(a, s0).replace(/\s+/g, ' ');
+          hit.post = disp.slice(e0Raw, z).replace(/\s+/g, ' ');
+          hits.push(hit);
         }
-        if (!ok) continue;
-        if (isLongPara) lastLongEnd = w1;
-        total++;
-        if (total <= offset || hits.length >= limit) continue;
-        matched.sort((a, b) => a[0] - b[0]);
-        const [firstS, firstE] = matched[0];
-        const a = Math.max(w0, firstS - 28), z = Math.min(w1, firstE + ctx);
-        hits.push({
-          ch: ci,
-          chTitle,
-          start: firstS,
-          end: firstE,
-          pre: chDisp.slice(a, firstS).replace(/\s+/g, ' '),
-          hit: chDisp.slice(firstS, firstE),
-          post: chDisp.slice(firstE, z).replace(/\s+/g, ' '),
-          terms: [...new Set(matched.map(([s, e]) => chDisp.slice(s, e)))]
-        });
+        if (pdf && hits.length > firstHit) {
+          await addPdfPages(bid, ci, spine[ci].page, spine[ci + 1]?.page, hits.slice(firstHit));
+        }
       }
+      return { hits, total, autoFuzzy: !!(isFuzzyHit && autoFuzzy && !ocr && total > 0) };
     }
-    return { hits, total };
+
+    if (ocr) {
+      const vPat = buildOcrPattern(fuzzyTerm, caseSensitive);
+      return vPat ? runPass(vPat, true) : { hits: [], total: 0, autoFuzzy: false };
+    }
+    const exactRes = await runPass(null, false);
+    if (exactRes.total === 0 && autoFuzzy && pdf && fuzzyTerm) {
+      const vPat = buildOcrPattern(fuzzyTerm, caseSensitive);
+      if (vPat) return runPass(vPat, true);
+    }
+    return exactRes;
   }
 
   /* ══════════════════════ 手机独立端：本地虚拟 `/api/...` 路由器 ══════════════════════ */
@@ -1491,7 +1829,7 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
       for (const b of (cloudRuntime.state.books || [])) {
         if (!cloudRuntime.cachedBookSet.has(b.id)) continue;
         scanned++;
-        const res = await localSearchSingleBook(b.id, q, { limit: 8, caseSensitive });
+        const res = await localSearchSingleBook(b.id, q, { limit: 8, caseSensitive, autoFuzzy: true });
         if (res.total > 0) {
           out.push({
             id: b.id, title: b.title, author: b.author || '',
@@ -1666,8 +2004,12 @@ const IS_CLOUD_STANDALONE = !!window.IS_CLOUD_STANDALONE || !!window.JINGDU_CLOU
         const offset = Math.max(0, Number(qs.get('offset') || 0));
         const limit = Math.min(400, Math.max(1, Number(qs.get('limit') || 60)));
         const chapter = qs.get('chapter') !== null && qs.get('chapter') !== '' ? Number(qs.get('chapter')) : null;
+        const ocrOnly = qs.get('ocr') === '1';
+        const autoFuzzy = !ocrOnly && qs.get('autofuzzy') !== '0';
         const res = await localSearchSingleBook(bid, q, {
           simp: qs.get('s') === '1',
+          ocr: ocrOnly,
+          autoFuzzy,
           offset, limit, chapter,
           caseSensitive: qs.get('case') === '1'
         });

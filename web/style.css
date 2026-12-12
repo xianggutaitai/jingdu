@@ -925,6 +925,10 @@ mark.flash{ animation:flash 1.6s ease-out }
 /* 搜索结果 */
 .hit{ display:block; width:100%; text-align:left; padding:.7em .6em; border-radius:8px; line-height:1.6; font-size:.9em; border-bottom:1px solid var(--line) }
 .hit:hover{ background:color-mix(in srgb,var(--fg) 7%,transparent) }
+.hit[aria-current="true"]{ background:color-mix(in srgb,var(--accent) 9%,transparent); box-shadow:inset 3px 0 var(--accent) }
+#searchOcrRow{ font-size:.84em }
+#searchOcr{ color:var(--accent) }
+#searchOcr[aria-pressed="true"]{ background:color-mix(in srgb,var(--accent) 10%,transparent) }
 .hit em{ font-style:normal; background:var(--hl-y); border-radius:2px; padding:0 .1em; font-weight:600 }
 .hit .hc{ display:block; color:var(--muted); font-size:.82em; margin-top:.3em }
 .hit-group{ font-size:.85em; color:var(--accent); padding:1em .6em .3em; font-weight:600 }

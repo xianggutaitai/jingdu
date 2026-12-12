@@ -17,7 +17,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="icon" type="image/png" sizes="180x180" href="./web/icon-180.png?v=6"/>
 <link rel="manifest" href="./manifest.json"/>
-<link rel="stylesheet" href="./web/style.css?v=35"/>
+<link rel="stylesheet" href="./web/style.css?v=37"/>
 </head>
 <body>
 
@@ -326,11 +326,15 @@
     <span>搜索</span>
     <button class="ic small" data-close="searchPanel">✕</button>
   </div>
-  <input id="searchInput" class="inp" type="search" placeholder="搜正文… 空格多词 / &quot;精确短语&quot;" autocomplete="off"/>
+  <input id="searchInput" class="inp" type="search" placeholder="搜正文… 空格多词 / &quot;精确短语&quot;" autocomplete="off" aria-label="搜索正文" title="回车跳到下一处，Shift + 回车跳到上一处"/>
   <div class="dr-actions">
     <select id="searchScope" class="inp tiny" aria-label="搜索范围"><option value="book">本书</option><option value="chapter">当前章节</option><option value="all">全部书</option></select>
     <label class="chk"><input type="checkbox" id="searchCase"/> 区分大小写</label>
-    <span id="searchStat" class="muted"></span>
+    <span id="searchStat" class="muted" role="status"></span>
+  </div>
+  <div id="searchOcrRow" class="dr-actions" hidden>
+    <button id="searchOcr" class="btn tiny ghost" aria-pressed="false">查疑似错字</button>
+    <span class="muted">含近形字与单字漏识容错，需核对原文</span>
   </div>
   <div id="searchList" class="dr-body"></div>
   <div id="searchPager" class="list-pager" hidden></div>
@@ -647,6 +651,6 @@
   </div>
 </div>
 
-<script src="./web/boot.js?v=35"></script>
+<script src="./web/boot.js?v=37"></script>
 </body>
 </html>

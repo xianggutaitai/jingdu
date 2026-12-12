@@ -753,10 +753,22 @@ function scrollToOffset(ch, off) {
   if (!off) return toTop();
   const rect = rectAtOffset(a, off);
   if (!rect) return toTop();
-  window.scrollBy(0, rect.top - topPad() - 24);
+  const targetPad = Math.max(topPad() + 32, Math.round(window.innerHeight * 0.28));
+  window.scrollBy(0, rect.top - targetPad);
+}
+
+function clearFlashMarks() {
+  $$('mark.flash', doc).forEach(m => {
+    const parent = m.parentNode;
+    if (!parent) return;
+    while (m.firstChild) parent.insertBefore(m.firstChild, m);
+    m.remove();
+    parent.normalize();
+  });
 }
 
 function flashRange(ch, s, e) {
+  clearFlashMarks();
   const a = artOf(ch); if (!a) return;
   const marks = wrapRange(a, s, e, 'flash', '');
   setTimeout(() => marks.forEach(m => {
@@ -764,7 +776,7 @@ function flashRange(ch, s, e) {
     if (!parent) return;
     while (m.firstChild) parent.insertBefore(m.firstChild, m);
     m.remove(); parent.normalize();
-  }), 1800);
+  }), 3200);
 }
 
 /* ══════════════ 划线渲染 ══════════════ */
@@ -1075,7 +1087,7 @@ $$('#selTool button[data-act]').forEach(b => b.onclick = async () => {
     clearSelTool();
   }
   else if (act === 'share') { openShareCard(pendingSel); }
-  else if (act === 'find') { openPanel('searchPanel'); $('#searchInput').value = pendingSel.text.slice(0, 40); doSearch(); clearSelTool(); }
+  else if (act === 'find') { $('#searchScope').value = 'book'; $('#searchInput').value = pendingSel.text.slice(0, 40); openPanel('searchPanel'); doSearch(); clearSelTool(); }
   else if (act === 'edit') {
     if (isMobileReaderContext()) return;
     if (pendingSel.pid) {
@@ -1497,12 +1509,16 @@ function updateTocCurrent(ch) {
 
 /* ══════════════ 搜索 ══════════════ */
 function hitHTML(h, bid) {
+  const last = Number.isSafeInteger(h.endPage) && h.endPage > h.page ? '–' + h.endPage : '';
+  const page = Number.isSafeInteger(h.page) && h.page > 0 ? '第 ' + h.page + last + ' 页' : '';
+  const fuzzyTag = h.fuzzy ? '疑似错字' : '';
+  const location = [page, h.chTitle, fuzzyTag].filter((s, i, arr) => s && arr.indexOf(s) === i).join(' · ');
   const extra = h.terms && h.terms.length > 1 ? h.terms : null;
   const pre = extra ? markTerms(h.pre, extra) : esc(h.pre);
   const post = extra ? markTerms(h.post, extra) : esc(h.post);
   return `<button class="hit" data-b="${esc(bid)}" data-ch="${h.ch}" data-s="${h.start}" data-l="${h.end - h.start}">
     ${pre}<em>${esc(h.hit)}</em>${post}
-    <span class="hc">${esc(h.chTitle || '')}</span></button>`;
+    <span class="hc">${esc(location)}</span></button>`;
 }
 /* ══════════════ 面板开合 ══════════════ */
 const PANELS = ['drawerToc', 'drawerNotes', 'drawerMarks', 'panelType', 'searchPanel'];
@@ -1519,7 +1535,7 @@ function openPanel(id) {
   if (id === 'drawerToc') renderToc();
   if (id === 'drawerMarks') renderMarks();
   if (id === 'drawerNotes') renderNotes();
-  if (id === 'searchPanel') setTimeout(() => $('#searchInput').select(), 40);
+  if (id === 'searchPanel') prepareSearchPanel();
   showChrome();
 }
 $$('[data-close]').forEach(b => b.onclick = () => { $('#' + b.dataset.close).hidden = true; $('#scrim').hidden = true; });
@@ -1936,7 +1952,10 @@ document.addEventListener('keydown', e => {
     if (e.key === 'ArrowRight') { e.preventDefault(); modalPageNav(1); return; }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && H.dataset.view === 'reader') {
-    e.preventDefault(); openPanel('searchPanel'); return;
+    e.preventDefault();
+    if ($('#searchPanel').hidden) openPanel('searchPanel');
+    else $('#searchInput').select();
+    return;
   }
   if (typing) return;
   if (H.dataset.view !== 'reader') return;
@@ -2145,7 +2164,8 @@ function toLibrary() {
   closeLightbox();
   $('#modal').hidden = true;
   $('#modalBody').replaceChildren();
-  for (const id of ['tocList', 'noteList', 'searchList']) $('#' + id).replaceChildren();
+  resetSearch();
+  for (const id of ['tocList', 'noteList']) $('#' + id).replaceChildren();
   setLocationHashQuiet('');
   S = { ...defaultReadingSettings };
   applySettings();
